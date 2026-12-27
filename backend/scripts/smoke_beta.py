@@ -1,18 +1,17 @@
 """Legacy /sessions check (25 MiB maximum) using synthetic audio and a temporary account; prints no content or tokens.
 
 From backend/: python -m scripts.smoke_beta --url https://HOST --audio /path/to/synthetic.m4a
-Uses backend/.env only to clean up the account created by this run.
+Uses backend/.env for isolated test provisioning and cleanup. Does not test email delivery.
 """
 import argparse
 from datetime import datetime, timezone
 from pathlib import Path
-import secrets
 import time
-from uuid import UUID, uuid4
+from uuid import uuid4
 
 import httpx
 
-from app.config import settings
+from scripts.temporary_account import temporary_account
 
 
 def main():
@@ -27,8 +26,6 @@ def main():
     audio = args.audio.read_bytes()
     assert args.audio.suffix.lower() == ".m4a", "Use synthetic M4A audio to exercise the iOS codec"
     assert 0 < len(audio) <= 25 * 1024 * 1024
-    username, password = f"beta_{uuid4().hex[:16]}", secrets.token_urlsafe(24)
-    user_id = None
     with httpx.Client(base_url=args.url.rstrip("/"), timeout=2100) as client:
         def call(method, path, **kwargs):
             print(f"CHECK {method} {path}", flush=True)
@@ -36,27 +33,15 @@ def main():
             response.raise_for_status()
             return response.json() if response.content else None
 
-        try:
-            assert call("GET", "/health")["status"] == "ok"
-            assert call("GET", "/auth/status")["username_password_ready"]
-            session = call("POST", "/auth/username/sign-up", json={"username": username, "password": password})
-            # A backend response cannot authorize deletion of an arbitrary Supabase account.
-            candidate_id = str(UUID(session["user"]["id"]))
-            account = httpx.get(
-                f"{settings.supabase_url.rstrip('/')}/auth/v1/admin/users/{candidate_id}",
-                headers={"apikey": settings.supabase_service_role_key,
-                         "Authorization": f"Bearer {settings.supabase_service_role_key}"}, timeout=30,
-            )
-            account.raise_for_status()
-            if account.json().get("id") != candidate_id or account.json().get("email") != f"{username}@users.mirra.local":
-                raise RuntimeError("Refusing cleanup: account does not match this run's temporary test email")
-            user_id = candidate_id
+        assert call("GET", "/health")["status"] == "ok"
+        assert call("GET", "/auth/status")["username_password_ready"]
+        with temporary_account() as (username, password, user_id):
             session = call("POST", "/auth/username/sign-in", json={"username": username, "password": password})
             assert session["user"]["id"] == user_id
             client.headers["Authorization"] = f"Bearer {session['access_token']}"
             assert call("GET", "/debriefs") == []
             before = call("GET", "/usage")["used_this_month"]
-            print("PASS signup, sign-in, JWT verification, empty history, usage", flush=True)
+            print("PASS legacy sign-in, JWT verification, empty history, usage", flush=True)
 
             if args.reject_audio:
                 rejected_audio = args.reject_audio.read_bytes()
@@ -96,15 +81,6 @@ def main():
             assert call("GET", "/debriefs") == []
             assert call("GET", "/usage")["used_this_month"] == before + 1
             print("PASS conversation deletion preserves usage", flush=True)
-        finally:
-            if user_id:
-                response = httpx.delete(
-                    f"{settings.supabase_url.rstrip('/')}/auth/v1/admin/users/{user_id}",
-                    headers={"apikey": settings.supabase_service_role_key,
-                             "Authorization": f"Bearer {settings.supabase_service_role_key}"}, timeout=30,
-                )
-                response.raise_for_status()
-                print("PASS temporary test account cleanup", flush=True)
 
 
 def check_transcription(debrief, expected_seconds, expected_text, min_speakers):

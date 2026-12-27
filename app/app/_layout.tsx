@@ -55,14 +55,14 @@ export default function RootLayout() {
 }
 
 function AuthenticatedStack() {
-  const { initializing, session } = useAuth();
+  const { initializing, session, recovering } = useAuth();
 
   if (initializing) {
     return <View style={{ flex: 1, backgroundColor: colors.bg }} />;
   }
 
-  if (!session) {
-    return <AuthScreen />;
+  if (!session || recovering) {
+    return <AuthScreen key={recovering ? 'reset' : 'login'} />;
   }
 
   return (

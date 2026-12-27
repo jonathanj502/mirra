@@ -41,8 +41,35 @@ export async function savePendingRecording(recording: PendingRecording): Promise
 
 export async function listPendingRecordings(userId: string): Promise<PendingRecording[]> {
   const rows = await transaction<StoredRecording[]>('readonly', store => store.getAll());
-  return rows.filter(row => row.userId === userId).map(({ blob, ...recording }) => recording)
+  const owned = rows.filter(row => row.userId === userId);
+  const discards = new Set(owned.filter(row => row.discardRequested).map(row => row.id.slice('discard:'.length)));
+  return owned.filter(row => !discards.has(row.id)).map(({ blob, ...recording }) =>
+    recording.discardRequested ? { ...recording, id: recording.id.slice('discard:'.length) } : recording)
     .sort((a, b) => a.startedAt.localeCompare(b.startedAt));
+}
+
+export async function markRecording(recording: PendingRecording, action: 'discard' | 'rejected') {
+  if (action === 'discard') {
+    // The acknowledgement for an in-flight upload must not erase this intent.
+    await transaction('readwrite', store => store.put({
+      id: 'discard:' + recording.id, userId: recording.userId, startedAt: '', seconds: 0,
+      audio: { uri: '', name: '', type: '' }, discardRequested: true,
+    }));
+    return;
+  }
+  await transaction('readwrite', store => {
+    const request = store.get(recording.id);
+    request.onsuccess = () => {
+      const row: StoredRecording | undefined = request.result;
+      if (!row || row.userId !== recording.userId) {
+        store.transaction.abort();
+        return;
+      }
+      row.rejected = true;
+      store.put(row);
+    };
+    return request;
+  });
 }
 
 export async function readPendingAudio(recording: PendingRecording) {
@@ -56,7 +83,10 @@ export function releasePendingAudio(audio: PendingRecording['audio']) {
 }
 
 export async function removePendingRecording(recording: PendingRecording) {
-  await transaction('readwrite', store => store.delete(recording.id));
+  await transaction('readwrite', store => {
+    if (recording.discardRequested) store.delete('discard:' + recording.id);
+    return store.delete(recording.id);
+  });
 }
 
 export async function clearPendingRecordings(userId: string) {

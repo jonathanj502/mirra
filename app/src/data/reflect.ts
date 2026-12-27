@@ -10,8 +10,14 @@ export const SEED_MESSAGES: ChatMessage[] = [
 ];
 
 export const STARTER_PROMPTS: string[] = [
-  'Why did I interrupt early?',
+  'What would be worth noticing?',
   'What did I do well?',
   'How can I ask better questions?',
-  'Compare to last week',
+  'Help me practice a follow-up',
+];
+
+export const WEEK_PROMPTS = [
+  'What stands out this week?',
+  'How should I interpret my speaking share?',
+  'Suggest one small experiment for next week',
 ];

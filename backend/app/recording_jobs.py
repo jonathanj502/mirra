@@ -14,6 +14,8 @@ from pydantic import BaseModel, Field
 MAX_AUDIO_BYTES = 2 * 1024 * 1024 * 1024
 MAX_STORED_AUDIO_BYTES = 8 * MAX_AUDIO_BYTES
 MAX_PENDING_JOBS = 1024
+MAX_ACTIVE_PER_ACCOUNT = 4
+MAX_RETAINED_PER_ACCOUNT = 6
 UPLOAD_CHUNK_BYTES = 4 * 1024 * 1024
 RETENTION_SECONDS = 24 * 60 * 60
 EMPTY_UPLOAD_RETENTION_SECONDS = 15 * 60
@@ -101,6 +103,9 @@ class RecordingJobs:
         key = recording_key(user_id, payload.recording_id)
         with self.lock:
             jobs = self._prune()
+            pending = [j for j in jobs if j["status"] not in ("completed", "cancelled")]
+            owned = [j for j in pending if j["user_id"] == user_id]
+            active = sum(j["status"] != "failed" for j in owned)
             folder = self._path(key)
             if (folder / "state.json").exists():
                 job = self._read(key, user_id)
@@ -110,11 +115,16 @@ class RecordingJobs:
                     raise HTTPException(410, "This recording was discarded.")
                 if job["status"] == "failed" and (job.get("error_status") == 402 or
                         job.get("error_status", 0) >= 500 and job["retry_at"] <= time.time()):
+                    if active >= MAX_ACTIVE_PER_ACCOUNT:
+                        raise HTTPException(503, "The recording queue is busy. Your device will retry later.")
                     job.update(status="uploading", attempts=0, updated_at=time.time())
                     self._write(job)
                 return self.status(user_id, key)
-            jobs = [j for j in jobs if j["status"] not in ("completed", "cancelled")]
-            if sum(j["user_id"] == user_id for j in jobs) >= 4 or len(jobs) >= MAX_PENDING_JOBS:
+            # A few bad clips must not block every upload. Bound failed and active
+            # files together so a single account can never exhaust the global budget.
+            if len(owned) >= MAX_RETAINED_PER_ACCOUNT:
+                raise HTTPException(503, "Discard unsuccessful recordings to make room for new uploads.")
+            if active >= MAX_ACTIVE_PER_ACCOUNT or len(pending) >= MAX_PENDING_JOBS:
                 raise HTTPException(503, "The recording queue is full. Your device will resume uploading later.")
             job = {**payload.model_dump(), "id": key, "user_id": user_id, "status": "uploading",
                    "progress": 0, "attempts": 0, "updated_at": time.time(), "retry_at": 0}
@@ -193,7 +203,8 @@ class RecordingJobs:
     def process_one(self, process):
         with self.lock:
             jobs = self._prune()
-            job = next((j for j in jobs if j["status"] == "queued" and j["retry_at"] <= time.time()), None)
+            ready = (j for j in jobs if j["status"] == "queued" and j["retry_at"] <= time.time())
+            job = min(ready, key=lambda j: j["updated_at"], default=None)
             if not job:
                 return False
             self.active = job["id"]

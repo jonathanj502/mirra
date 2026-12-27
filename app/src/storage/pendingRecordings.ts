@@ -6,6 +6,8 @@ export type PendingRecording = {
   startedAt: string;
   seconds: number;
   title?: string;
+  discardRequested?: boolean;
+  rejected?: boolean;
   audio: { uri: string; name: string; type: string };
 };
 
@@ -34,26 +36,50 @@ export async function savePendingRecording(recording: PendingRecording): Promise
   return saved;
 }
 
-export async function listPendingRecordings(userId: string): Promise<PendingRecording[]> {
+export async function listPendingRecordings(userId: string, onUnreadable?: () => void): Promise<PendingRecording[]> {
   const root = directory(userId);
   if (!(await FileSystem.getInfoAsync(root)).exists) return [];
   const recordings: PendingRecording[] = [];
-  for (const id of await FileSystem.readDirectoryAsync(root)) {
-    const manifest = `${root}${id}/recording.json`;
-    const temporary = `${root}${id}/recording.tmp`;
-    // A restart between the manifest write and rename can still recover the completed clip.
-    const path = (await FileSystem.getInfoAsync(manifest)).exists ? manifest : temporary;
-    if (!(await FileSystem.getInfoAsync(path)).exists) continue;
-    const recording: PendingRecording = JSON.parse(await FileSystem.readAsStringAsync(path));
-    if (recording.userId !== userId || recording.id !== id) throw new Error('Could not read saved recordings.');
-    // Rebase the saved filename when iOS changes the application's container path.
-    // Old queue entries used the original filename; new entries always use "audio".
-    const filename = recording.audio.uri.split('/').pop();
-    if (!filename || filename === '.' || filename === '..') throw new Error('Could not read saved recordings.');
-    recording.audio.uri = `${root}${id}/${filename}`;
-    recordings.push(recording);
+  const entries = await FileSystem.readDirectoryAsync(root);
+  const discards = new Set(entries.filter(name => name.endsWith('.discard')).map(name => name.slice(0, -8)));
+  for (const id of discards) {
+    if (!/^[A-Za-z0-9_-]{1,100}$/.test(id)) continue;
+    recordings.push({ id, userId, startedAt: '', seconds: 0, discardRequested: true,
+      audio: { uri: '', name: '', type: '' } });
+  }
+  for (const id of entries) {
+    if (id.endsWith('.discard') || discards.has(id)) continue;
+    try {
+      const manifest = `${root}${id}/recording.json`;
+      const temporary = `${root}${id}/recording.tmp`;
+      // A restart between the manifest write and rename can still recover the completed clip.
+      const path = (await FileSystem.getInfoAsync(manifest)).exists ? manifest : temporary;
+      if (!(await FileSystem.getInfoAsync(path)).exists) continue;
+      const recording: PendingRecording = JSON.parse(await FileSystem.readAsStringAsync(path));
+      if (recording.userId !== userId || recording.id !== id || typeof recording.startedAt !== 'string') {
+        throw new Error('Invalid recording metadata.');
+      }
+      // Rebase the saved filename when iOS changes the application's container path.
+      const filename = recording.audio.uri.split('/').pop();
+      if (!filename || filename === '.' || filename === '..') throw new Error('Invalid audio path.');
+      recording.audio.uri = `${root}${id}/${filename}`;
+      recording.rejected = (await FileSystem.getInfoAsync(`${root}${id}/rejected`)).exists;
+      recordings.push(recording);
+    } catch {
+      // Keep the damaged folder intact and let other recordings recover.
+      if (!onUnreadable) throw new Error('Could not read saved recordings.');
+      onUnreadable();
+    }
   }
   return recordings.sort((a, b) => a.startedAt.localeCompare(b.startedAt));
+}
+
+// Separate flags leave the only audio file and its manifest untouched. Existence
+// alone is enough, even if a write is interrupted after opening the marker.
+export async function markRecording(recording: PendingRecording, action: 'discard' | 'rejected') {
+  const folder = directory(recording.userId, recording.id);
+  // A successful upload may concurrently remove the audio directory.
+  await FileSystem.writeAsStringAsync(action === 'discard' ? folder + '.discard' : folder + '/rejected', '1');
 }
 
 export async function readPendingAudio(recording: PendingRecording) {
@@ -64,7 +90,9 @@ export async function readPendingAudio(recording: PendingRecording) {
 export function releasePendingAudio(_audio: PendingRecording['audio']) {}
 
 export async function removePendingRecording(recording: PendingRecording) {
-  await FileSystem.deleteAsync(directory(recording.userId, recording.id), { idempotent: true });
+  const folder = directory(recording.userId, recording.id);
+  await FileSystem.deleteAsync(folder, { idempotent: true });
+  if (recording.discardRequested) await FileSystem.deleteAsync(folder + '.discard', { idempotent: true });
 }
 
 export async function clearPendingRecordings(userId: string) {

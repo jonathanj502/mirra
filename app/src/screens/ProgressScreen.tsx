@@ -11,7 +11,7 @@ import { ExpandableMetric, Delta } from '@/components/ExpandableMetric';
 import { Donut, WeeklyBars, PairedBarChart, TurnOffsetChart, LSMHistogram } from '@/components/charts';
 import { FillerBars, OffsetZoneLegend } from '@/components/meters';
 import { colors, fonts } from '@/theme/tokens';
-import { DAY_LABELS, Week, toConvListItem } from '@/models/week';
+import { DAY_LABELS, Week, consecutiveWeeks, toConvListItem } from '@/models/week';
 import { useProgressSummary } from '@/hooks/useProgressSummary';
 import { ProgressWeekSummary } from '@/models/debrief';
 
@@ -55,6 +55,7 @@ function makeDeltas(prevW: Week | null) {
 }
 
 function totalMinutesLabel(minutes: number) {
+  if (minutes > 0 && minutes < 1) return 'Less than a minute.';
   const rounded = Math.round(minutes);
   const hours = Math.floor(rounded / 60);
   const mins = rounded % 60;
@@ -69,14 +70,14 @@ function toWeek(summary: ProgressWeekSummary): Week {
   return {
     label: summary.label,
     short: summary.label === 'This week' ? 'This week' : summary.label.split(' - ')[0],
-    upcoming: summary.conversationCount === 0,
+    upcoming: summary.label === 'This week',
     title: [
       `${summary.conversationCount} ${summary.conversationCount === 1 ? 'conversation' : 'conversations'},`,
       totalMinutesLabel(summary.totalMinutes),
     ],
     convs: summary.conversationCount,
     mins: `${Math.floor(summary.totalMinutes / 60)}:${String(Math.round(summary.totalMinutes % 60)).padStart(2, '0')}`,
-    daily: summary.dailyMinutes.map((value) => Math.round(value)),
+    daily: summary.dailyMinutes,
     talkListen: summary.talkListenPercent,
     talkTrend: [summary.talkListenPercent],
     questions: summary.averageQuestions,
@@ -108,7 +109,7 @@ export function ProgressScreen() {
   const { width } = useWindowDimensions();
   const chartWidth = Math.min(300, Math.max(120, width - 96));
   const router = useRouter();
-  const [weekIdx, setWeekIdx] = useState(1);
+  const [weekIdx, setWeekIdx] = useState(0);
   const { progress, loading, error, refresh } = useProgressSummary();
   const backendWeeks = useMemo(() => progress?.weeks.map(toWeek) ?? [], [progress]);
   const weeks = backendWeeks.length > 0 ? backendWeeks : [EMPTY_WEEK];
@@ -120,15 +121,16 @@ export function ProgressScreen() {
   }, [progress?.currentWeekIndex, progress?.weeks.length]);
 
   const w = weeks[weekIdx] ?? weeks[0] ?? EMPTY_WEEK;
-  const prevW = weekIdx > 0 ? weeks[weekIdx - 1] : null;
   const backendWeek = usingBackendWeeks ? progress?.weeks[weekIdx] : null;
+  const prevW = w.convs && consecutiveWeeks(progress?.weeks[weekIdx - 1]?.weekKey, backendWeek?.weekKey)
+    ? weeks[weekIdx - 1] : null;
   const d = makeDeltas(prevW);
 
   const activeDays = w.daily.filter((m) => m > 0);
   const totalMin = w.daily.reduce((a, b) => a + b, 0);
-  const avgMin = activeDays.length ? Math.round(totalMin / activeDays.length) : 0;
+  const avgMin = activeDays.length ? (totalMin < activeDays.length ? '<1' : Math.round(totalMin / activeDays.length)) : 0;
   const prevTotal = prevW ? prevW.daily.reduce((a, b) => a + b, 0) : null;
-  const totalDelta = prevTotal != null ? totalMin - prevTotal : null;
+  const totalDelta = prevTotal != null ? Math.round(totalMin - prevTotal) : null;
 
   const dTalkListen = d ? d.mk(w.talkListen - prevW!.talkListen, (v) => `${v.toFixed(0)}pp`) : null;
   const dQuestions = d ? d.mk(w.questions - prevW!.questions, (v) => v.toFixed(1)) : null;
@@ -147,7 +149,7 @@ export function ProgressScreen() {
 
   const todayIdx = w.label === 'This week' ? (new Date().getUTCDay() + 6) % 7 : null;
   const hasConversations = w.convs > 0;
-  const reflectSubject = w.short.toLowerCase() === 'this week' ? 'this week' : `your ${w.short.toLowerCase()}`;
+  const reflectSubject = w.label === 'This week' ? 'this week’s patterns' : 'the week of ' + w.short;
 
   return (
     <Screen topOffset={50} error={error} onRefresh={refresh} refreshing={loading}>
@@ -162,7 +164,11 @@ export function ProgressScreen() {
           <SerifItalic style={styles.bigTitle}>{w.title[1]}</SerifItalic>
         </Serif>
         <Body style={styles.intro}>{intro}</Body>
-        <ReflectCTA subject={reflectSubject} onPress={() => router.push('/reflect')} />
+        {backendWeek && hasConversations ? (
+          <ReflectCTA subject={reflectSubject} onPress={() => router.push({
+            pathname: '/reflect', params: { week: backendWeek.weekKey },
+          })} />
+        ) : null}
       </View>
 
       {/* Daily rhythm */}
@@ -201,7 +207,7 @@ export function ProgressScreen() {
           key={`tl-${weekIdx}`}
           eyebrow="Speaking share" delta={dTalkListen}
           value={hasConversations ? `${w.talkListen} / ${100 - w.talkListen}` : 'Unavailable'} unit="you / others"
-          summary={hasConversations ? 'Estimated from saved speech duration.' : 'Awaiting conversation data.'} accent={colors.terracotta} chartKind="donut" defaultOpen={weekIdx === 1}
+          summary={hasConversations ? 'Estimated from saved speech duration.' : 'Awaiting conversation data.'} accent={colors.terracotta} chartKind="donut" defaultOpen={hasConversations && weekIdx === progress?.currentWeekIndex}
           blurb={prevW ? `${w.talkListen}% this week, ${prevW.talkListen}% last week.` : `${w.talkListen}% of the time this week.`}
         >
           <View style={styles.rowCenter}>

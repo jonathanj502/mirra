@@ -111,3 +111,11 @@ def test_delete_requires_auth_and_does_not_report_database_failure_as_success():
     response = client.delete(f'/debriefs/{SAMPLE["id"]}')
     assert response.status_code == 500
     assert response.json() == {"detail": "Internal server error"}
+
+
+def test_mobile_history_omits_transcript_even_if_storage_returns_one():
+    row = {**SAMPLE, "transcript": "Synthetic speech"}
+    response = _client([row]).get("/debriefs?include_transcript=false&offset=25&limit=25")
+    assert response.status_code == 200
+    assert response.json()[0]["transcript"] is None
+    assert _client([row]).get("/debriefs").json()[0]["transcript"] == row["transcript"]

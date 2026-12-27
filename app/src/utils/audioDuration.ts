@@ -1,6 +1,6 @@
 import { createAudioPlayer } from 'expo-audio';
 
-export async function getAudioDuration(uri: string): Promise<number> {
+export async function getAudioDuration(uri: string, timeoutMs = 10000): Promise<number> {
   const player = createAudioPlayer({ uri });
   let subscription: ReturnType<typeof player.addListener> | undefined;
   let timeout: ReturnType<typeof setTimeout> | undefined;
@@ -9,7 +9,7 @@ export async function getAudioDuration(uri: string): Promise<number> {
       await new Promise<void>((resolve, reject) => {
         timeout = setTimeout(() => {
           reject(new Error('Could not read the audio file. Try another format.'));
-        }, 10000);
+        }, timeoutMs);
         subscription = player.addListener('playbackStatusUpdate', (status) => {
           if (status.isLoaded) resolve();
         });

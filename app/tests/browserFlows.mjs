@@ -1,0 +1,276 @@
+// Run with npm run check:browser. Requires Chrome or a CHROME_PATH to Chromium.
+// Isolated browser storage, synthetic microphone and intercepted HTTP only.
+import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
+import { execFileSync } from 'node:child_process';
+import { existsSync, mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { resolve, sep } from 'node:path';
+import { chromium } from 'playwright-core';
+
+const root = resolve('.expo/browser-check');
+const base = 'http://localhost:8081';
+const auth = 'https://auth.example.invalid';
+const backend = 'https://api.example.invalid';
+// Metro can reuse inlined environment values across exports. Give the fixture
+// a separate cache so it cannot read or contaminate a developer's next build.
+const cache = mkdtempSync(resolve(tmpdir(), 'mirra-browser-'));
+try {
+  execFileSync(process.execPath, [
+    'node_modules/expo/bin/cli', 'export', '--platform', 'web', '--max-workers', '2', '--output-dir', root,
+  ], {
+    stdio: 'inherit',
+    env: { ...process.env, TMP: cache, TEMP: cache, TMPDIR: cache, EXPO_NO_DOTENV: '1', EXPO_OFFLINE: '1',
+      EXPO_NO_TELEMETRY: '1', EXPO_PUBLIC_MIRRA_BACKEND_URL: backend,
+      EXPO_PUBLIC_SUPABASE_URL: auth, EXPO_PUBLIC_SUPABASE_ANON_KEY: 'fixture' },
+  });
+} finally {
+  if (cache.startsWith(resolve(tmpdir(), 'mirra-browser-'))) rmSync(cache, { recursive: true, force: true, maxRetries: 3 });
+}
+
+const user = {
+  id: '00000000-0000-4000-8000-000000000010', email: 'reader@example.org',
+  user_metadata: {}, app_metadata: { provider: 'email' }, created_at: new Date().toISOString(),
+};
+const session = {
+  access_token: 'synthetic-token', refresh_token: 'test-only', expires_in: 3600,
+  expires_at: Math.floor(Date.now() / 1000) + 3600, token_type: 'bearer', user,
+};
+const debrief = {
+  id: '00000000-0000-4000-8000-000000000001', created_at: new Date().toISOString(), user_id: user.id,
+  session_id: 'sample', observation: 'You asked an open question.', pattern_to_reduce: 'Long setup.',
+  thing_to_try_next: 'Ask about their day.',
+  stats: { session_duration_minutes: 0.1, user_speech_duration_minutes: 0.08, talk_listen_ratio: 1,
+    question_count: 1, interruption_count: 0, estimated_wpm: 100 },
+};
+
+const week = {
+  week_key: '2026-07-06', label: 'This week', conversation_count: 1, total_minutes: 12,
+  daily_minutes: [12, 0, 0, 0, 0, 0, 0], daily_questions: [1, 0, 0, 0, 0, 0, 0],
+  daily_interruptions: [0, 0, 0, 0, 0, 0, 0], talk_listen_percent: 48, average_questions: 1,
+  total_questions: 1, interruption_count: 0, top_fillers: [], wins: [], nudges: [], conversations: [],
+};
+const systemChrome = process.platform === 'win32' && resolve(process.env.ProgramFiles || 'C:/Program Files', 'Google/Chrome/Application/chrome.exe');
+const executablePath = process.env.CHROME_PATH || (systemChrome && existsSync(systemChrome) ? systemChrome : undefined);
+const browser = await chromium.launch({
+  ...(executablePath ? { executablePath } : { channel: 'chrome' }),
+  args: ['--use-fake-device-for-media-stream', '--use-fake-ui-for-media-stream', '--disable-background-networking'],
+});
+try {
+  const page = await browser.newPage({
+    viewport: { width: 360, height: 730 }, permissions: ['microphone'], serviceWorkers: 'block',
+  });
+  page.setDefaultTimeout(15_000);
+  const prompts = [];
+  const errors = [];
+  let accept = false;
+  let offline = true;
+  let bytes = 0;
+  let signupMethod;
+  let resetMethod;
+  let savedPassword;
+  let uploadedId;
+  let deletingId;
+  let discardId;
+  let challenge;
+  const exchanged = [];
+  let confirmDeletion;
+  const serverAck = new Promise(resolve => { confirmDeletion = resolve; });
+
+  await page.addInitScript(() => {
+    const devices = navigator.mediaDevices;
+    const open = devices.getUserMedia.bind(devices);
+    window.micRequests = 0;
+    devices.getUserMedia = (...args) => {
+      window.micRequests++;
+      return open(...args);
+    };
+  });
+
+  page.on('pageerror', error => errors.push(error.message));
+  page.on('dialog', async dialog => {
+    prompts.push(dialog.message());
+    if (accept) await dialog.accept();
+    else await dialog.dismiss();
+  });
+  await page.route('**/*', async route => {
+    const request = route.request();
+    const { origin, pathname, searchParams } = new URL(request.url());
+    const json = body => route.fulfill({ json: body });
+    if (origin === base) {
+      const file = resolve(root, pathname === '/' ? 'index.html' : decodeURIComponent(pathname.slice(1)));
+      if (file.startsWith(root + sep) && existsSync(file)) return route.fulfill({ path: file });
+      return route.fulfill({ status: 404 });
+    }
+    if (origin === auth) {
+      switch (pathname) {
+        case '/auth/v1/settings': return json({ disable_signup: false, mailer_autoconfirm: false, external: { email: true } });
+        case '/auth/v1/signup':
+          signupMethod = request.postDataJSON().code_challenge_method;
+          return json(user);
+        case '/auth/v1/token': {
+          const { auth_code, code_verifier } = request.postDataJSON();
+          if (searchParams.get('grant_type') !== 'pkce' || !code_verifier ||
+              createHash('sha256').update(code_verifier).digest('base64url') !== challenge) {
+            errors.push('Invalid proof key exchange');
+          }
+          exchanged.push(auth_code);
+          return json(session);
+        }
+        case '/auth/v1/user':
+          if (request.method() === 'PUT') savedPassword = request.postDataJSON().password;
+          return json(user);
+        case '/auth/v1/recover':
+          resetMethod = request.postDataJSON().code_challenge_method;
+          challenge = request.postDataJSON().code_challenge;
+          return json({});
+        case '/auth/v1/resend':
+          challenge = request.postDataJSON().code_challenge;
+          return json({});
+      }
+    }
+    if (origin === backend) {
+      if (pathname === '/auth/status') return json({ email_signup_ready: true, email_enabled: true });
+      if (pathname === '/settings') return json({ coaching_goal: 'general', save_transcripts: true });
+      if (pathname === '/analytics/progress') return json({
+        weeks: bytes ? [week, { ...week, week_key: '2026-06-29', label: 'Jun 29 - Jul 5' }] : [],
+        current_week_index: 0,
+      });
+      if (pathname === '/reflect/week/2026-06-29') {
+        const data = request.postDataJSON();
+        if (data.conversation_id || data.messages.length) errors.push('Leaked conversation into weekly coaching');
+        return json({ reply: 'Weekly fixture reply', used_model: true });
+      }
+      if (pathname === '/debriefs/' + debrief.id) return json({ ...debrief, transcript: 'Speaker A: Hello.\n'.repeat(350) });
+      if (pathname === '/debriefs') {
+        if (searchParams.get('include_transcript') !== 'false') errors.push('Unexpected transcript in history request');
+        return json(bytes ? [debrief] : []);
+      }
+      if (pathname.startsWith('/recordings/') && request.method() === 'DELETE') {
+        if (offline) deletingId = pathname;
+        else if (deletingId !== pathname) errors.push('Deletion changed recording ID');
+        if (offline) return route.abort();
+        await serverAck;
+        return route.fulfill({ status: 204 });
+      }
+      if (pathname === '/recordings') {
+        const id = request.postDataJSON().recording_id;
+        if (offline && !uploadedId) uploadedId = id;
+        if (offline && bytes > 0) discardId = id;
+        if (deletingId || (!offline && id !== uploadedId)) errors.push('Unexpected recording upload');
+        return offline ? route.abort() : json({ status: 'uploading', uploaded_bytes: 0, chunk_bytes: 4194304 });
+      }
+      if (offline && pathname.startsWith('/recordings/')) {
+        errors.push('Tried sending audio after a failed upload request');
+        return route.abort();
+      }
+      if (pathname.endsWith('/audio')) {
+        bytes += request.postDataBuffer().length;
+        return json({ status: 'uploading', uploaded_bytes: bytes, chunk_bytes: 4194304 });
+      }
+      if (pathname.endsWith('/complete')) return json({ status: 'completed', debrief, used_this_month: 1, remaining: 4 });
+    }
+    errors.push('Unexpected request to ' + origin + pathname);
+    return route.abort();
+  });
+
+  const button = name => page.getByRole('button', { name, exact: true });
+  const click = name => button(name).click();
+  const waitText = text => page.getByText(text).first().waitFor();
+  const waitDelete = () => page.waitForRequest(request => request.method() === 'DELETE');
+  await page.goto(base);
+  await click('Sign up');
+  await page.getByLabel('Email address').fill(user.email);
+  await page.getByLabel('New password').fill('synthetic-only');
+  await click('Send confirmation email');
+  await waitText('Check your inbox.');
+  assert.equal(signupMethod, 's256');
+  assert.equal(await button('Start recording').count(), 0);
+  assert.equal(exchanged.length, 0);
+  await click('Resend confirmation');
+  await waitText(/Check your inbox and spam/);
+  await page.goto(base + '/?code=synthetic-code');
+  await click('Start recording');
+  await waitText(/Recording hasn’t started/);
+  assert.deepEqual(exchanged, ['synthetic-code']);
+  assert.equal(await page.evaluate(() => window.micRequests), 0);
+  assert.match(prompts[0], /everyone/);
+  assert.equal(await button('Stop recording').count(), 0);
+
+  accept = true;
+  await click('Start recording');
+  await button('Stop recording').waitFor();
+  assert.ok(await page.evaluate(() => window.micRequests > 0));
+  await waitText(/0:0[1-9] · tap to stop/i); // Verify the mounted foreground clock and a nonempty sample.
+  await page.getByRole('tab', { name: 'Insights' }).click();
+  const uploadFailed = page.waitForRequest(request => request.url() === backend + '/recordings');
+  await click('Stop and save');
+  await page.getByRole('tab', { name: 'Record', exact: true }).click();
+  await uploadFailed;
+  await waitText(/saved on this device/);
+  assert.equal(bytes, 0);
+  offline = false;
+  await page.reload();
+  await waitText(/Ask about their day/);
+  assert.ok(uploadedId && bytes > 0);
+  assert.equal(prompts.length, 2);
+  await click('Open latest debrief');
+  await click('Read saved transcript');
+  await click('Next');
+  await waitText('2 / 3');
+
+  // Start signed out in this disposable context.
+  await page.evaluate(() => localStorage.clear());
+  await page.goto(base);
+  await click('Forgot your password?');
+  await page.getByLabel('Email address').fill(user.email);
+  await click('Send reset link');
+  await waitText(/If this email belongs/);
+  assert.equal(resetMethod, 's256');
+  await page.goto(base + '/?code=reset-test');
+  await waitText('Choose a new password.');
+  await page.reload();
+  await waitText('Choose a new password.');
+  await page.getByLabel('New password').fill('changed-for-fixture');
+  await click('Save new password');
+  await button('Start recording').waitFor();
+  assert.deepEqual(exchanged, ['synthetic-code', 'reset-test']);
+  assert.equal(savedPassword, 'changed-for-fixture');
+
+  offline = true;
+  const previous = bytes;
+  await click('Start recording');
+  await button('Stop recording').waitFor();
+  await page.waitForTimeout(1100);
+  const failedAgain = page.waitForRequest(request => request.url() === backend + '/recordings');
+  await click('Stop recording');
+  await failedAgain;
+  await waitText(/saved on this device/);
+  await Promise.all([waitDelete(), click('Discard saved recording')]);
+  await waitText(/Waiting for deletion/);
+  await waitText(/Deletion pending/);
+  assert.ok(discardId && discardId !== uploadedId);
+  assert.equal(deletingId, '/recordings/' + discardId);
+  offline = false;
+  await Promise.all([waitDelete(), page.reload()]);
+  await button('Start recording').waitFor();
+  await waitText(/Waiting for deletion/);
+  confirmDeletion();
+  await page.getByText(/Waiting for deletion/).waitFor({ state: 'hidden' });
+  assert.equal(bytes, previous);
+
+  await page.getByRole('tab', { name: 'Progress' }).click();
+  await waitText(/Talk through this week/);
+  await click('Previous week');
+  await waitText(/Talk through the week of Jun 29/);
+  await page.getByText('Reflect with Mirra').click();
+  await waitText('Week of 2026-06-29');
+  await click('What stands out this week?');
+  await waitText('Weekly fixture reply');
+  await click('Clear chat');
+  await page.getByText('Weekly fixture reply').waitFor({ state: 'hidden' });
+  assert.deepEqual(errors, []);
+  console.log('PASS signup, recovery, disclosure, cross-tab recording, offline retry, debrief, transcript, discard and weekly coaching.');
+} finally {
+  await browser.close();
+}

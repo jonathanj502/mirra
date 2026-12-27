@@ -7,12 +7,12 @@ import { Body, Serif, Eyebrow } from '@/components/Typography';
 import { Icon } from '@/components/Icon';
 import { WeekPaginator } from '@/components/WeekPaginator';
 import { colors } from '@/theme/tokens';
-import { ConvListItem, fullDay, toConvListItem } from '@/models/week';
+import { ConvListItem, groupConversations, toConvListItem } from '@/models/week';
 import { useProgressSummary } from '@/hooks/useProgressSummary';
 
 function ConvRow({ item, isLast, onPress }: { item: ConvListItem; isLast: boolean; onPress: () => void }) {
   return (
-    <Pressable onPress={onPress} style={[styles.row, !isLast && styles.rowBorder]}>
+    <Pressable accessibilityRole="button" onPress={onPress} style={[styles.row, !isLast && styles.rowBorder]}>
       <View style={[styles.dot, { backgroundColor: colors[item.tone as keyof typeof colors] ?? colors.sage }]} />
       <View style={{ flex: 1, minWidth: 0 }}>
         <Serif style={styles.title}>{item.title}</Serif>
@@ -33,21 +33,13 @@ export function InsightsIndexScreen() {
   const weeks = progress?.weeks ?? [];
   const weekTabs = weeks.length > 0 ? weeks.map((week) => ({ label: week.label, upcoming: week.label === 'This week' })) : [{ label: 'This week' }];
   const selectedWeek = weeks[weekIdx] ?? weeks[0] ?? null;
-  const convs = selectedWeek?.conversations.map(toConvListItem) ?? [];
+  const convs = useMemo(() => selectedWeek?.conversations.map(toConvListItem) ?? [], [selectedWeek]);
 
   useEffect(() => {
     if (progress?.weeks.length) setWeekIdx(progress.currentWeekIndex);
   }, [progress?.currentWeekIndex, progress?.weeks.length]);
 
-  const grouped = useMemo(() => {
-    const order = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
-    const map: Record<string, ConvListItem[]> = {};
-    convs.forEach((c) => {
-      const day = (c.when.split(' · ')[0] || '').trim();
-      (map[day] = map[day] || []).push(c);
-    });
-    return order.filter((d) => map[d]).map((d) => ({ day: d, items: map[d] }));
-  }, [convs]);
+  const grouped = useMemo(() => groupConversations(convs), [convs]);
 
   const totalDuration = Math.round(selectedWeek?.totalMinutes ?? 0);
   const hours = Math.floor(totalDuration / 60);
@@ -63,7 +55,8 @@ export function InsightsIndexScreen() {
         <Eyebrow>Conversations</Eyebrow>
         <Serif style={styles.bigTitle}>
           {error ? 'Conversations unavailable' : `${convs.length} ${convs.length === 1 ? 'conversation' : 'conversations'},`}{'\n'}
-          {error ? 'Please try again.' : `${hours > 0 ? `${hours}h ` : ''}${mins} min total.`}
+          {error ? 'Please try again.' : selectedWeek && selectedWeek.totalMinutes > 0 && selectedWeek.totalMinutes < 1
+            ? 'Under a minute total.' : `${hours > 0 ? `${hours}h ` : ''}${mins} min total.`}
         </Serif>
         <Body style={styles.intro}>
           {loading
@@ -78,7 +71,7 @@ export function InsightsIndexScreen() {
         {grouped.map((group, gi) => (
           <View key={group.day} style={{ marginBottom: gi === grouped.length - 1 ? 0 : 14 }}>
             <View style={styles.groupHead}>
-              <Eyebrow style={{ fontSize: 10, letterSpacing: 1.4 }}>{fullDay(group.day)}</Eyebrow>
+              <Eyebrow style={{ fontSize: 10, letterSpacing: 1.4 }}>{group.label}</Eyebrow>
               <Body style={styles.groupCount}>
                 {group.items.length} {group.items.length === 1 ? 'chat' : 'chats'}
               </Body>

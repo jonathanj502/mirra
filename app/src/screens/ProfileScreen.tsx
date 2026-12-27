@@ -14,7 +14,7 @@ import { saveJsonDownload } from '@/utils/exportData';
 import { confirmAction } from '@/utils/confirm';
 import { clearPendingRecordings } from '@/storage/pendingRecordings';
 import { PRIVACY_URL, TERMS_URL, SUPPORT_URL } from '@/config/legal';
-import { AI_DISCLAIMER, withdrawAIConsent } from '@/privacy/aiConsent';
+import { AI_DISCLAIMER, RECORDING_NOTICE, withdrawAIConsent } from '@/privacy/aiConsent';
 import { useRecordAudio } from '@/hooks/useRecordAudio';
 import { useAuth } from '@/auth/AuthContext';
 import { useProfileSummary } from '@/hooks/useProfileSummary';
@@ -291,6 +291,8 @@ function SettingsSheet({
               <View style={styles.factBox}>
                 <Body style={styles.factTitle}>Privacy & AI</Body>
                 <Body style={styles.factText}>{AI_DISCLAIMER}</Body>
+                <Body style={styles.factTitle}>Before you record</Body>
+                <Body style={styles.factText}>{RECORDING_NOTICE}</Body>
               </View>
               <Pressable accessibilityRole="button" disabled={!user || withdrawing} style={styles.helpAction}
                 onPress={async () => {
@@ -298,7 +300,7 @@ function SettingsSheet({
                   setWithdrawing(true);
                   try {
                     await withdrawAIConsent(user.id);
-                    setPrivacyNote('AI consent withdrawn on this device.');
+                    setPrivacyNote('New uploads are paused on this device. Audio already sent may still be processed. You’ll review both choices before recording again.');
                   } catch {
                     setPrivacyNote('Could not withdraw consent. Please try again.');
                   } finally {

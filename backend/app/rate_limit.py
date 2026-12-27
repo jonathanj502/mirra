@@ -23,3 +23,26 @@ def check_reflect_limit(user_id: str):
         if len(requests) >= 60:
             raise HTTPException(429, 'Reflect allows 60 messages per hour. Please try again later.', headers={'Retry-After': '60'})
         requests.append(now)
+
+
+_login_attempts: dict[tuple[str, str], deque] = {}
+
+
+def check_login_limit(username: str, client: str):
+    """Bound the legacy password proxy per account and originating peer."""
+    now = monotonic()
+    with _lock:
+        for key in list(_login_attempts):
+            if _login_attempts[key][-1] <= now - 60:
+                del _login_attempts[key]
+        for kind, value, limit in (("peer", client, 30), ("name", username, 8)):
+            key = (kind, value)
+            if key not in _login_attempts and len(_login_attempts) >= 10000:
+                raise HTTPException(503, "Sign-in is busy. Please try again later.")
+            attempts = _login_attempts.setdefault(key, deque())
+            while attempts and attempts[0] <= now - 60:
+                attempts.popleft()
+            if len(attempts) >= limit:
+                raise HTTPException(429, "Too many sign-in attempts. Please wait a minute.",
+                                    headers={"Retry-After": "60"})
+            attempts.append(now)

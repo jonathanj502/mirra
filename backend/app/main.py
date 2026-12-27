@@ -1,7 +1,7 @@
 import logging
 import traceback
 from contextlib import asynccontextmanager
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
 from threading import Lock, BoundedSemaphore
 from uuid import NAMESPACE_URL, UUID, uuid4, uuid5
 
@@ -23,7 +23,7 @@ from app.models.dashboard import ProfileSummary, ProgressResponse, ReflectReques
 from app.models.debrief import Debrief, SessionResponse
 from app.models.settings import UserSettings, UserSettingsUpdate
 from app.reflection import generate_reflection
-from app.rate_limit import check_reflect_limit
+from app.rate_limit import check_login_limit, check_reflect_limit
 from app.pipeline import coordinator
 from app.pipeline.transcription import TranscriptionInputTooLarge
 from app.recording_jobs import RecordingJobs, RecordingUpload, recording_key, UPLOAD_CHUNK_BYTES, SUPPORTED_AUDIO_TYPES
@@ -124,20 +124,31 @@ def _auth_provider_settings() -> dict:
         )
     except httpx.HTTPError:
         return {}
-    if response.status_code >= 400:
+    if response.status_code != 200:
         return {}
-    return response.json()
+    try:
+        config = response.json()
+    except ValueError:
+        return {}
+    return config if isinstance(config, dict) and isinstance(config.get("external"), dict) else {}
 
 
 @app.get("/auth/status")
 def auth_status():
     provider_settings = _auth_provider_settings()
     external = provider_settings.get("external", {})
+    # Only a positive confirmation of the provider policy enables registration.
+    # Existing users can still sign in during a settings outage or signup freeze.
     return {
+        "email_signup_ready": (
+            external.get("email") is True
+            and provider_settings.get("disable_signup") is False
+            and provider_settings.get("mailer_autoconfirm") is False
+        ),
         "username_password_ready": _service_role_key_configured(),
         "google_enabled": bool(external.get("google")),
         "email_enabled": bool(external.get("email")),
-        "signup_disabled": bool(provider_settings.get("disable_signup", False)),
+        "signup_disabled": provider_settings.get("disable_signup") is not False,
     }
 
 
@@ -155,31 +166,40 @@ def _username_email(username: str) -> str:
     return f"{username}@users.mirra.local"
 
 
-async def _password_token(email: str, password: str) -> dict:
-    response = httpx.post(
-        f"{settings.supabase_url.rstrip('/')}/auth/v1/token?grant_type=password",
-        headers={
-            "apikey": settings.supabase_service_role_key,
-            "Content-Type": "application/json",
-        },
-        json={"email": email, "password": password},
-        timeout=15,
-    )
-    if response.status_code >= 400:
+def _password_token(email: str, password: str) -> dict:
+    try:
+        response = httpx.post(
+            f"{settings.supabase_url.rstrip('/')}/auth/v1/token?grant_type=password",
+            headers={"apikey": settings.supabase_service_role_key},
+            json={"email": email, "password": password},
+            timeout=15,
+        )
+    except httpx.HTTPError as exc:
+        raise HTTPException(503, "Sign-in is temporarily unavailable") from exc
+    if response.status_code == 429:
+        raise HTTPException(429, "Too many sign-in attempts. Please wait before trying again.")
+    if response.status_code >= 500:
+        raise HTTPException(503, "Sign-in is temporarily unavailable")
+    if response.status_code != 200:
         raise HTTPException(status_code=401, detail="Invalid username or password")
     return response.json()
 
 
-def _fetch_debrief_rows(db: Client, user_id: str, limit: int = 100, offset: int = 0) -> list[dict]:
+def _fetch_debrief_rows(db: Client, user_id: str, limit: int = 100, offset: int = 0,
+                        include_transcript: bool = True) -> list[dict]:
+    columns = "*" if include_transcript else (
+        "id,session_id,user_id,created_at,observation,pattern_to_reduce,thing_to_try_next,stats"
+    )
     result = (
         db.table("debriefs")
-        .select("*")
+        .select(columns)
         .eq("user_id", user_id)
         .order("created_at", desc=True)
         .range(offset, offset + limit - 1)
         .execute()
     )
-    return [enrich_debrief_row(row) for row in (result.data or [])]
+    return [enrich_debrief_row(row) if include_transcript else {**row, "transcript": None}
+            for row in (result.data or [])]
 
 
 def _fetch_debrief_row(db: Client, user_id: str, debrief_id: str) -> dict | None:
@@ -194,42 +214,17 @@ def _fetch_debrief_row(db: Client, user_id: str, debrief_id: str) -> dict | None
     return enrich_debrief_row(result.data) if result and result.data else None
 
 
-# TODO: sign-up has no real email today (fabricates <username>@users.mirra.local, no
-# verification). Tighten before wider launch: add a required, verified email field so
-# accounts are recoverable and can't be thrown away in one curl call. Decide whether
-# username stays as the login handle or is replaced by email+password outright.
-@app.post("/auth/username/sign-up", response_model=UsernameAuthResponse)
-async def username_sign_up(payload: UsernameAuthRequest):
-    username = _normalize_username(payload.username)
-    email = _username_email(username)
-    response = httpx.post(
-        f"{settings.supabase_url.rstrip('/')}/auth/v1/admin/users",
-        headers={
-            "apikey": settings.supabase_service_role_key,
-            "Authorization": f"Bearer {settings.supabase_service_role_key}",
-            "Content-Type": "application/json",
-        },
-        json={
-            "email": email,
-            "password": payload.password,
-            "email_confirm": True,
-            "user_metadata": {"username": username},
-        },
-        timeout=15,
-    )
-    if response.status_code in {401, 403}:
-        raise HTTPException(status_code=503, detail="Supabase service-role key is required for username sign-up")
-    if response.status_code == 422:
-        raise HTTPException(status_code=409, detail="Username is already taken")
-    if response.status_code >= 400:
-        raise HTTPException(status_code=502, detail="Could not create account")
-    return await _password_token(email, payload.password)
+@app.post("/auth/username/sign-up", status_code=410)
+def retired_username_sign_up():
+    # Old builds must never create another auto-confirmed account.
+    raise HTTPException(410, "Update Mirra to sign up with a verified email address.")
 
 
 @app.post("/auth/username/sign-in", response_model=UsernameAuthResponse)
-async def username_sign_in(payload: UsernameAuthRequest):
+def username_sign_in(payload: UsernameAuthRequest, request: Request):
     username = _normalize_username(payload.username)
-    return await _password_token(_username_email(username), payload.password)
+    check_login_limit(username, request.client.host if request.client else "unknown")
+    return _password_token(_username_email(username), payload.password)
 
 
 @app.get("/usage")
@@ -392,10 +387,11 @@ def _process_session(audio, started_at, client_duration_seconds, title, user_id,
 def debriefs(
     limit: int = Query(50, ge=1, le=100),
     offset: int = Query(0, ge=0),
+    include_transcript: bool = Query(True),
     user_id: str = Depends(verify_token),
     db: Client = Depends(get_db),
 ):
-    return _fetch_debrief_rows(db, user_id, limit=limit, offset=offset)
+    return _fetch_debrief_rows(db, user_id, limit=limit, offset=offset, include_transcript=include_transcript)
 
 
 @app.get("/debriefs/{debrief_id}", response_model=Debrief)
@@ -432,12 +428,14 @@ def _recording_result(db, user_id, key):
 
 @app.post('/recordings')
 def start_recording_upload(payload: RecordingUpload, user_id: str = Depends(verify_token), db: Client = Depends(get_db)):
-    completed = _recording_result(db, user_id, recording_key(user_id, payload.recording_id))
-    if completed:
-        return completed
-    if get_usage(db, user_id)['remaining'] <= 0:
-        raise HTTPException(402, 'Monthly debrief limit reached')
+    # Serialize the tombstone check and filesystem creation with cancellation.
+    # A client may retry a POST while an earlier DELETE is still in flight.
     with recording_jobs.lock:
+        completed = _recording_result(db, user_id, recording_key(user_id, payload.recording_id))
+        if completed:
+            return completed
+        if get_usage(db, user_id)['remaining'] <= 0:
+            raise HTTPException(402, 'Monthly debrief limit reached')
         # A signed JWT can outlive account deletion. Do not recreate server audio for it.
         try:
             account = db.auth.admin.get_user_by_id(user_id)
@@ -507,6 +505,33 @@ def _run_recording_job(job, path, progress):
                    'transcript': result['transcript'] if save_transcripts else None,
                    'stats': {**result['stats'], 'metadata': {**result['stats'].get('metadata', {}), **metadata}}}
         complete_recording(db, user_id, key, payload)
+
+
+@app.post("/reflect/week/{week_key}", response_model=ReflectResponse)
+def reflect_week(
+    week_key: date,
+    payload: ReflectRequest,
+    user_id: str = Depends(verify_token),
+    db: Client = Depends(get_db),
+):
+    # A distinct endpoint prevents older servers from treating a week as the latest clip.
+    if payload.conversation_id or week_key.weekday() != 0:
+        raise HTTPException(422, "Choose one week starting on Monday.")
+    check_reflect_limit(user_id)
+    rows = _fetch_debrief_rows(db, user_id, limit=500, include_transcript=False)
+    weeks = build_progress(rows, max_weeks=26).weeks
+    week = next((item for item in weeks if item.week_key == week_key.isoformat()), None)
+    if week is None or not week.conversation_count:
+        raise HTTPException(404, "No saved conversations for that week. Refresh Progress and try again.")
+
+    preferences = fetch_user_settings(db, user_id)
+    text = generate_reflection(
+        [], payload, week=week, coaching_tone=preferences.coaching_tone,
+        coaching_depth=preferences.coaching_depth, coaching_goal=preferences.coaching_goal,
+    )
+    if not text:
+        raise HTTPException(503, "Weekly coaching is unavailable right now. Your message is here to retry.")
+    return {"reply": text, "used_model": True}
 
 
 @app.post("/reflect", response_model=ReflectResponse)

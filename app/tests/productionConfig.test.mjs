@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
 import { test } from 'node:test';
 
 const valid = {
@@ -48,12 +49,13 @@ test('Xcode release bundling rejects development endpoints even when skipping wa
   module.exports({});
   assert.equal(JSON.parse(phase.shellScript), script, 'Prebuild plugin must be idempotent');
   for (const configuration of ['Release', 'Debug']) {
-    const result = spawnSync('/bin/bash', ['-c', script], {
+    const bash = process.platform === 'win32' ? (process.env.ProgramFiles || 'C:/Program Files') + '/Git/bin/bash.exe' : '/bin/bash';
+    const result = spawnSync(bash, ['-c', script], {
       cwd: new URL('..', import.meta.url), encoding: 'utf8',
       env: { ...process.env, ...valid,
         EXPO_PUBLIC_MIRRA_BACKEND_URL: 'http://localhost:8000',
-        CONFIGURATION: configuration, NODE_BINARY: process.execPath,
-        PROJECT_DIR: new URL('../scripts', import.meta.url).pathname,
+        CONFIGURATION: configuration, NODE_BINARY: process.execPath.replaceAll('\\', '/'),
+        PROJECT_DIR: fileURLToPath(new URL('../scripts', import.meta.url)).replaceAll('\\', '/'),
         PODS_ROOT: '/nonexistent', ENTRY_FILE: 'unused', CLI_PATH: 'unused',
         SKIP_BUNDLING: '1', NODE_ENV: 'development', PLATFORM_NAME: 'iphonesimulator',
       },

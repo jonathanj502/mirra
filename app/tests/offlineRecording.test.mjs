@@ -13,6 +13,7 @@ function load(file, dependencies, globals = {}) {
   });
   const module = { exports: {} };
   new Function('require', 'module', 'exports', ...Object.keys(globals), outputText)(name => {
+    if (name === '@/privacy/aiConsent') return { onAIConsentChange: () => () => {}, ...dependencies[name] };
     if (name === '@/config/recording') return load('config/recording.ts', {});
     assert.ok(name in dependencies, `Missing dependency ${name}`);
     return dependencies[name];
@@ -28,7 +29,7 @@ function hooks() {
     react: { ...React,
       useState(initial) {
         const i = cursor++;
-        if (!(i in slots)) slots[i] = initial;
+        if (!(i in slots)) slots[i] = typeof initial === 'function' ? initial() : initial;
         return [slots[i], value => { slots[i] = typeof value === 'function' ? value(slots[i]) : value; }];
       },
       useRef(initial) { return slots[cursor++] ??= { current: initial }; },
@@ -54,7 +55,11 @@ async function until(check) {
 
 function queueHarness(upload, initialRows) {
   const state = hooks();
-  const controls = { now: 0, account: 'owner', token: 'fresh-token', tick() {}, foreground() {}, timeout() {} };
+  const controls = { now: 0, account: 'owner', token: 'fresh-token', scans: 0, foreground() {}, timers: new Map(), network: null,
+    tick() {
+      for (const [callback, at] of this.timers) if (at <= this.now) { this.timers.delete(callback); callback(); }
+    },
+  };
   let rows = initialRows ?? [{ id: 'clip', userId: 'owner', seconds: 0, title: 'Imported meeting',
     startedAt: '2026-09-18T00:00:00Z', audio: { uri: 'file:///original', name: 'clip.webm', type: 'audio/webm' } }];
   const { usePendingRecordings } = load('hooks/usePendingRecordings.ts', {
@@ -62,20 +67,27 @@ function queueHarness(upload, initialRows) {
     'react-native': { Platform: { OS: 'ios' }, AppState: { currentState: 'active',
       addEventListener: (_, callback) => { controls.foreground = callback; return { remove() {} }; },
     } },
+    'expo-network': { addNetworkStateListener(callback) {
+      controls.network = callback;
+      return { remove() { controls.network = null; } };
+    } },
     '@/auth/AuthContext': { useAuth: () => ({ user: { id: controls.account } }) },
     '@/api/supabase': { supabase: { auth: { getSession: async () => ({ data: {
       session: { user: { id: controls.account }, access_token: controls.token },
     } }) } } },
     '@/privacy/aiConsent': { hasAIConsent: async () => true }, '@/api/http': http,
     '@/storage/pendingRecordings': {
-      listPendingRecordings: async owner => rows.filter(row => row.userId === owner),
+      listPendingRecordings: async owner => { controls.scans++; return rows.filter(row => row.userId === owner); },
+      async savePendingRecording(row) { rows.push(row); return row; },
       readPendingAudio: async row => row.audio, releasePendingAudio() {},
       async removePendingRecording(row) { rows = rows.filter(item => item.id !== row.id); },
     },
     '@/api/client': { uploadSession: upload },
   }, {
     Date: class extends Date { static now() { return controls.now; } },
-    setInterval: callback => { controls.tick = callback; return 1; }, clearInterval() {},
+    setInterval() { assert.fail('The upload queue must not poll'); },
+    setTimeout(callback, ms) { controls.timers.set(callback, controls.now + ms); return callback; },
+    clearTimeout(id) { controls.timers.delete(id); },
   });
   return { controls, rows: () => rows, render: () => state.render(usePendingRecordings), unmount: state.unmount };
 }
@@ -95,6 +107,10 @@ test('discard aborts active processing, keeps audio on deletion failure and remo
     '@/privacy/aiConsent': { hasAIConsent: async () => true }, '@/api/http': http,
     '@/storage/pendingRecordings': {
       listPendingRecordings: async () => [...rows], readPendingAudio: async row => row.audio, releasePendingAudio() {},
+      async markRecording(row, action) {
+        assert.equal(action, 'discard');
+        rows = rows.map(item => item.id === row.id ? { ...item, discardRequested: true } : item);
+      },
       async removePendingRecording(row) { rows = rows.filter(item => item.id !== row.id); },
     },
     '@/api/client': {
@@ -115,7 +131,8 @@ test('discard aborts active processing, keeps audio on deletion failure and remo
     await render().discard(rows[0]);
     assert.equal(aborted, true);
     assert.equal(rows.length, 1);
-    assert.equal(render().queueError, 'Offline');
+    assert.match(render().queueError, /Deletion pending/);
+    assert.equal(rows[0].discardRequested, true);
     failDeletion = false;
     const discard = render().discard(rows[0]);
     await until(() => acknowledge);
@@ -159,7 +176,6 @@ test('durable native queue survives restart, isolates accounts, serializes recon
     let account = 'owner';
     let sessionAccount = 'owner';
     let foreground;
-    let tick;
     function mount() {
       const state = hooks();
       const { usePendingRecordings } = load('hooks/usePendingRecordings.ts', {
@@ -179,7 +195,7 @@ test('durable native queue survives restart, isolates accounts, serializes recon
           if (metadata.recordingId === 'one') await new Promise(r => { releaseUpload = r; });
           return { debrief: { id: metadata.recordingId } };
         } },
-      }, { setInterval: callback => { tick = callback; return 1; }, clearInterval() {} });
+      });
       const render = () => state.render(usePendingRecordings);
       render();
       return { render, unmount: state.unmount };
@@ -200,13 +216,15 @@ test('durable native queue survives restart, isolates accounts, serializes recon
     mounted = mount();
     await until(() => mounted.render().pendingRecordings.length === 2);
     const attempts = uploads.length;
-    tick();
+    foreground('background');
+    foreground('active');
     await new Promise(r => setTimeout(r, 20));
     assert.equal(uploads.length, attempts);
     sessionAccount = 'owner'; offline = false;
+    foreground('background');
     foreground('active');
     await until(() => releaseUpload);
-    tick(); foreground('active');
+    foreground('active');
     assert.equal((await storage().listPendingRecordings('owner')).length, 2);
     assert.equal(uploads.length, attempts + 1);
     assert.deepEqual(uploads.at(-1), originalRequest);
@@ -214,7 +232,6 @@ test('durable native queue survives restart, isolates accounts, serializes recon
     assert.equal(mounted.render().pendingRecordings.length, 3, 'New saved clips must appear while an earlier upload is running');
     releaseUpload();
     await until(() => mounted.render().latestDebrief?.id === 'two');
-    tick();
     await until(async () => (await storage().listPendingRecordings('owner')).length === 0);
     await until(() => mounted.render().latestDebrief?.id === 'three');
     assert.deepEqual(uploads.slice(-3).map(row => row.metadata.recordingId), ['one', 'two', 'three']);
@@ -233,12 +250,14 @@ test('expired cached sign-in opens offline and a later sign-out wins over initia
   let finishSession;
   let authEvent;
   const { AuthProvider } = load('auth/AuthContext.tsx', {
-    react: state.react, 'react-native': { Platform: { OS: 'ios' }, Linking: {
+    react: state.react, 'react-native': { Platform: { OS: 'ios' }, AppState: {
+      currentState: 'active', addEventListener: () => ({ remove() {} }),
+    }, Linking: {
       getInitialURL: async () => null, addEventListener: () => ({ remove() {} }),
     } },
-    '@react-native-async-storage/async-storage': { getItem: async () => JSON.stringify(cached) },
+    '@react-native-async-storage/async-storage': { getItem: async key => key === 'test' ? JSON.stringify(cached) : null, removeItem: async () => {} },
     'expo-auth-session': {}, 'expo-auth-session/build/QueryParams': {},
-    'expo-web-browser': { maybeCompleteAuthSession() {} }, '@/api/auth': {},
+    'expo-web-browser': { maybeCompleteAuthSession() {} }, '@/api/auth': {}, '@/api/pkce': { requirePkce() {} },
     '@/api/supabase': { authStorageKey: 'test', supabase: { auth: {
       getSession: () => new Promise(r => { finishSession = r; }),
       onAuthStateChange: callback => { authEvent = callback; return { data: { subscription: { unsubscribe() {} } } }; },
@@ -277,7 +296,6 @@ test('queued recordings wait for consent and remain saved when consent is withdr
   const uploads = [];
   let withdrawOnRead = true;
   let released = 0;
-  let tick;
   const { usePendingRecordings } = load('hooks/usePendingRecordings.ts', {
     react: state.react,
     'react-native': { Platform: { OS: 'ios' }, AppState: { currentState: 'active', addEventListener: () => ({ remove() {} }) } },
@@ -300,7 +318,7 @@ test('queued recordings wait for consent and remain saved when consent is withdr
       if (metadata.recordingId === 'one') await privacy.withdrawAIConsent('owner');
       return { debrief: { id: metadata.recordingId } };
     } },
-  }, { setInterval: callback => { tick = callback; return 1; }, clearInterval() {} });
+  }, { setTimeout() { assert.fail('A privacy decision should not schedule retries'); } });
   const render = () => state.render(usePendingRecordings);
   async function choose(allow) {
     const action = render().resumeUploads();
@@ -316,7 +334,6 @@ test('queued recordings wait for consent and remain saved when consent is withdr
     assert.equal(uploads.length, 0);
     assert.equal(rows.length, 2);
     await choose(false);
-    tick();
     await new Promise(resolve => setImmediate(resolve));
     assert.equal(uploads.length, 0);
     assert.equal(dialogs.length, 1);
@@ -384,7 +401,7 @@ test('native save failures preserve source bytes; restart recovers a temporary m
   const source = join(cache, 'original.m4a');
   let failAt;
   const disk = {
-    documentDirectory: `${root}/`, cacheDirectory: `${cache}/`,
+    documentDirectory: `${root}/`, cacheDirectory: cache + sep,
     makeDirectoryAsync: path => fs.mkdir(path, { recursive: true }),
     async copyAsync({ from, to }) { if (failAt === 'copy') throw new Error('Storage full'); await fs.copyFile(from, to); },
     async writeAsStringAsync(path, text) { if (failAt === 'write') throw new Error('Storage full'); await fs.writeFile(path, text); },
@@ -411,6 +428,16 @@ test('native save failures preserve source bytes; restart recovers a temporary m
     assert.equal(saved.audio.uri, `${root}/pending-recordings/owner/saved/audio`);
     assert.equal(await fs.readFile(saved.audio.uri, 'utf8'), 'original audio');
     await assert.rejects(fs.access(source)); // Only the cache copy is removed after commit.
+    const racing = await storage().savePendingRecording({ ...saved, id: 'racing' });
+    await storage().markRecording(racing, 'discard');
+    await storage().removePendingRecording(racing); // A racing upload acknowledgement.
+    await storage().markRecording(recovered[0], 'rejected');
+    const restarted = await storage().listPendingRecordings('owner');
+    const marker = restarted.find(item => item.id === 'racing');
+    assert.equal(marker.discardRequested, true);
+    await storage().removePendingRecording(marker);
+    assert.ok(!(await storage().listPendingRecordings('owner')).some(item => item.id === 'racing'));
+    assert.equal(restarted.find(item => item.id === 'move').rejected, true);
     const folder = `${root}/pending-recordings/owner/saved`;
     await fs.rename(saved.audio.uri, `${folder}/legacy.m4a`);
     await fs.writeFile(`${folder}/recording.json`, JSON.stringify({ ...saved,
@@ -420,6 +447,10 @@ test('native save failures preserve source bytes; restart recovers a temporary m
     assert.equal(await fs.readFile(restored.audio.uri, 'utf8'), 'original audio');
     await fs.writeFile(`${folder}/recording.json`, JSON.stringify({ ...saved, audio: { ...saved.audio, uri: 'file:///..' } }));
     await assert.rejects(storage().listPendingRecordings('owner'), /Could not read saved recordings/);
+    let warning = false;
+    const healthy = await storage().listPendingRecordings('owner', () => { warning = true; });
+    assert.ok(warning);
+    assert.deepEqual(healthy.map(row => row.id), ['move']);
   } finally {
     await fs.rm(root, { recursive: true, force: true });
   }
@@ -434,4 +465,299 @@ test('encoder padding in local duration metadata cannot reject an otherwise vali
   }, [clip]);
   try { queue.render(); await until(() => queue.rows().length === 0); }
   finally { queue.unmount(); }
+});
+
+
+test('a restored deletion takes priority without AI consent, even if the original audio is gone', async () => {
+  const state = hooks();
+  let rows = [{ id: 'bad', userId: 'owner', rejected: true }, { id: 'remove', userId: 'owner', discardRequested: true }];
+  const events = [];
+  const { usePendingRecordings } = load('hooks/usePendingRecordings.ts', {
+    react: state.react,
+    'react-native': { Platform: { OS: 'ios' }, AppState: { currentState: 'active', addEventListener: () => ({ remove() {} }) } },
+    '@/auth/AuthContext': { useAuth: () => ({ user: { id: 'owner' } }) },
+    '@/api/supabase': { supabase: { auth: { getSession: async () => ({ data: { session: { user: { id: 'owner' }, access_token: 'fresh' } } }) } } },
+    '@/privacy/aiConsent': { hasAIConsent: async () => false }, '@/api/http': http,
+    '@/storage/pendingRecordings': {
+      listPendingRecordings: async () => [...rows],
+      readPendingAudio: async () => { events.push('read'); },
+      async removePendingRecording(row) {
+        assert.equal(row.discardRequested, true);
+        events.push('removed');
+        rows = rows.filter(item => item.id !== row.id);
+      },
+    },
+    '@/api/client': {
+      uploadSession() { events.push('upload'); },
+      async discardRecording(token, id) { events.push([token, id]); },
+    },
+  }, { setInterval: () => 1, clearInterval() {} });
+  try {
+    state.render(usePendingRecordings);
+    await until(() => rows.length === 1);
+    assert.deepEqual(events, [['fresh', 'remove'], 'removed']);
+    assert.equal(rows[0].id, 'bad');
+  } finally { state.unmount(); }
+});
+
+test('the iPhone recorder only samples while visible and saves native finishes while locked', async () => {
+  const state = hooks();
+  const appState = {
+    currentState: 'active',
+    addEventListener(_, callback) {
+      this.change = next => { this.currentState = next; callback(next); };
+      return { remove() {} };
+    },
+  };
+  const intervals = new Set();
+  const saved = [];
+  const audioSession = [];
+  let seconds = 0;
+  let reads = 0;
+  let listener;
+  let recording = false;
+  const recorder = {
+    uri: 'file:///sample.m4a',
+    async prepareToRecordAsync(options) { assert.equal(options.isMeteringEnabled, false); },
+    record() { recording = true; },
+    async stop() { recording = false; },
+    getStatus() { reads++; return { isRecording: recording, durationMillis: seconds * 1000, canRecord: true }; },
+    get isRecording() { return recording; },
+  };
+  const { RecordingProvider } = load('hooks/useRecordAudio.ts', {
+    react: state.react, 'react-native': { Platform: { OS: 'ios' }, AppState: appState },
+    '@/auth/AuthContext': { useAuth: () => ({ user: { id: 'owner' } }) },
+    '@/api/http': http,
+    '@/storage/pendingRecordings': { recordingId: () => 'clip' },
+    '@/privacy/aiConsent': { hasAIConsent: async () => true, requestAIConsent: async () => true },
+    '@/utils/audioDuration': { getAudioDuration: async () => seconds },
+    './usePendingRecordings': { usePendingRecordings: () => ({ enqueue: async clip => saved.push(clip) }) },
+    'expo-audio': {
+      RecordingPresets: { HIGH_QUALITY: {} },
+      AudioModule: { requestRecordingPermissionsAsync: async () => ({ granted: true }) },
+      setAudioModeAsync: async () => {},
+      setIsAudioActiveAsync: async active => { audioSession.push(active); },
+      useAudioRecorder: (_, callback) => { listener ??= callback; return recorder; },
+    },
+  }, {
+    setInterval(fn, ms) { assert.equal(ms, 1000); intervals.add(fn); return fn; },
+    clearInterval(fn) { intervals.delete(fn); },
+  });
+  const render = () => state.render(() => RecordingProvider({ children: null })).props.value;
+  const advance = value => { seconds = value; intervals.forEach(fn => fn()); };
+  try {
+    render(); render();
+    assert.equal(intervals.size, 0);
+    assert.equal(reads, 0);
+    await render().startRecording();
+    const clock = render().clock;
+    let ticks = 0;
+    const unsubscribe = clock.subscribe(() => ticks++);
+    assert.equal(intervals.size, 1);
+    advance(1);
+    assert.equal(clock.get(), 1);
+    advance(1.5);
+    assert.equal(ticks, 1);
+    appState.change('inactive');
+    appState.change('background');
+    const beforeLock = reads;
+    advance(7200);
+    assert.equal(intervals.size, 0);
+    assert.equal(reads, beforeLock);
+    assert.equal(recording, true);
+    assert.deepEqual(audioSession, []);
+    appState.change('active');
+    appState.change('active');
+    assert.equal(clock.get(), 7200);
+    assert.equal(intervals.size, 1);
+    unsubscribe();
+    appState.change('background');
+    advance(7300);
+    recording = false;
+    listener({ isFinished: true, url: recorder.uri });
+    await until(() => audioSession.length === 1);
+    assert.deepEqual(audioSession, [false]);
+    assert.equal(saved.length, 1);
+    assert.equal(saved[0].seconds, 7300);
+    assert.equal(render().isRecording, false);
+    assert.equal(intervals.size, 0);
+  } finally { state.unmount(); }
+});
+
+test('empty, acknowledged and rejected queues have no recurring scans, network monitors or timers', async () => {
+  for (const rows of [[], undefined, [{ id: 'rejected', userId: 'owner', rejected: true }]]) {
+    const queue = queueHarness(async () => ({ debrief: { id: 'result' } }), rows);
+    try {
+      queue.render();
+      await new Promise(resolve => setImmediate(resolve));
+      assert.equal(queue.controls.scans, 1);
+      assert.equal(queue.controls.timers.size, 0);
+      assert.equal(queue.controls.network, null);
+      queue.controls.foreground('background');
+      queue.controls.now += 8 * 3600_000;
+      queue.controls.tick();
+      queue.controls.foreground('active');
+      assert.equal(queue.controls.scans, 1);
+    } finally { queue.unmount(); }
+  }
+});
+
+test('iPhone queue backs off, sleeps offline and wakes on a route change', async () => {
+  let attempts = 0;
+  const queue = queueHarness(async () => {
+    if (++attempts < 3) throw new TypeError('Network request failed');
+    return { debrief: { id: 'result' } };
+  });
+  const c = queue.controls;
+  try {
+    queue.render();
+    await until(() => c.timers.size === 1);
+    assert.deepEqual([...c.timers.values()], [15_000]);
+    c.now = 15_000;
+    c.tick();
+    await until(() => attempts === 2 && c.timers.size === 1);
+    assert.deepEqual([...c.timers.values()], [45_000]);
+    c.network({ isConnected: false });
+    assert.equal(c.timers.size, 0);
+    c.now += 3600_000;
+    c.tick();
+    assert.equal(attempts, 2);
+    c.network({ isConnected: true });
+    await until(() => queue.rows().length === 0);
+    assert.equal(attempts, 3);
+    assert.equal(c.timers.size, 0);
+    assert.equal(c.network, null);
+  } finally { queue.unmount(); }
+});
+
+test('locking during a transfer aborts polling, defers new work and resumes the original ID on unlock', async () => {
+  const ids = [];
+  let aborted = false;
+  const queue = queueHarness(async (_, __, metadata, signal) => {
+    ids.push(metadata.recordingId);
+    if (ids.length === 1) return new Promise((_, reject) => signal.addEventListener('abort', () => {
+      aborted = true;
+      reject(Error('Suspended'));
+    }));
+    return { debrief: { id: metadata.recordingId } };
+  });
+  const c = queue.controls;
+  try {
+    queue.render();
+    await until(() => ids.length === 1);
+    c.foreground('inactive');
+    c.foreground('active');
+    assert.equal(aborted, false, 'Brief system overlays should not restart a transfer');
+    assert.equal(c.scans, 1);
+    c.foreground('background');
+    await queue.render().enqueue({ ...queue.rows()[0], id: 'later' });
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(aborted, true);
+    assert.equal(c.timers.size, 0);
+    assert.equal(c.network, null);
+    assert.equal(c.scans, 1);
+    assert.equal(queue.rows().length, 2);
+    c.foreground('active');
+    await until(() => queue.rows().length === 0);
+    assert.deepEqual(ids, ['clip', 'clip', 'later']);
+    assert.equal(c.timers.size, 0);
+  } finally { queue.unmount(); }
+});
+
+test('native auth schedules one near-expiry check, none when locked, and renews after unlock', async () => {
+  const state = hooks();
+  let now = 1_000_000;
+  const timers = new Map();
+  let changed;
+  let visibility;
+  let reads = 0;
+  const session = { user: { id: 'owner' }, access_token: 'sample', refresh_token: 'fixture', expires_at: 4600 };
+  const { AuthProvider } = load('auth/AuthContext.tsx', {
+    react: state.react, 'react-native': { Platform: { OS: 'ios' }, AppState: {
+      currentState: 'active', addEventListener(_, fn) { visibility = fn; return { remove() {} }; },
+    }, Linking: { getInitialURL: async () => null, addEventListener: () => ({ remove() {} }) } },
+    '@react-native-async-storage/async-storage': { getItem: async () => null, removeItem: async () => {} },
+    'expo-auth-session': {}, 'expo-auth-session/build/QueryParams': {}, 'expo-web-browser': { maybeCompleteAuthSession() {} },
+    '@/api/auth': {}, '@/api/pkce': {}, '@/api/supabase': { authStorageKey: 'sample', supabase: { auth: {
+      async getSession() {
+        reads++;
+        if (reads === 1) return { data: { session } };
+        const fresh = { ...session, access_token: 'fresh', expires_at: now / 1000 + 3600 };
+        changed('TOKEN_REFRESHED', fresh);
+        return { data: { session: fresh } };
+      },
+      onAuthStateChange(fn) { changed = fn; return { data: { subscription: { unsubscribe() {} } } }; },
+    } } },
+  }, {
+    Date: class extends Date { static now() { return now; } },
+    setTimeout(fn, ms) { timers.set(fn, ms); return fn; }, clearTimeout(fn) { timers.delete(fn); },
+    setInterval() { assert.fail('No periodic session timer'); },
+  });
+  const render = () => state.render(() => AuthProvider({ children: null })).props.value;
+  try {
+    render();
+    await until(() => render().accessToken === 'sample');
+    assert.deepEqual([...timers.values()], [3540_000]);
+    visibility('background');
+    now += 7200_000;
+    assert.equal(timers.size, 0);
+    assert.equal(reads, 1);
+    visibility('active');
+    assert.deepEqual([...timers.values()], [0]);
+    await [...timers.keys()][0]();
+    assert.equal(render().accessToken, 'fresh');
+    assert.equal(reads, 2);
+    assert.deepEqual([...timers.values()], [3540_000]);
+    changed('SIGNED_OUT', null);
+    assert.equal(render().accessToken, null);
+    assert.equal(timers.size, 0);
+  } finally { state.unmount(); }
+});
+
+test('installed Supabase SDK refreshes within one minute of expiry with native polling disabled', async () => {
+  const { createClient } = await import('@supabase/supabase-js');
+  const user = { id: 'fixture' };
+  const storage = new Map([['sample', JSON.stringify({
+    user, refresh_token: 'sample-refresh', access_token: 'sample-expiring', expires_at: Math.floor(Date.now() / 1000) + 60,
+  })]]);
+  const events = [];
+  let refreshCount = 0;
+  const client = createClient('https://offline.example.invalid', 'fixture', {
+    auth: { autoRefreshToken: false, detectSessionInUrl: false, persistSession: true, storageKey: 'sample',
+      storage: { getItem: key => storage.get(key) ?? null, setItem: (key, item) => storage.set(key, item),
+        removeItem: key => storage.delete(key) } },
+    global: { async fetch(url) {
+      assert.equal(new URL(url).searchParams.get('grant_type'), 'refresh_token');
+      refreshCount++;
+      return Response.json({ user, access_token: 'sample-fresh', refresh_token: 'next-fixture', expires_in: 3600, token_type: 'bearer' });
+    } },
+  });
+  const { data } = client.auth.onAuthStateChange(event => { events.push(event); });
+  try {
+    const result = await client.auth.getSession();
+    assert.ifError(result.error);
+    assert.equal(result.data.session.access_token, 'sample-fresh');
+    assert.equal(refreshCount, 1);
+    assert.ok(events.includes('TOKEN_REFRESHED'));
+  } finally { data.subscription.unsubscribe(); }
+});
+
+test('unchanged analysis polls slow down and new progress resets the delay', async () => {
+  const delays = [];
+  const percentages = [5, 5, 5, 5, 5, 60];
+  const client = load('api/client.ts', {
+    '@/api/http': http, '@/storage/audioSource': { openAudioSource: async () => ({ size: 5, close() {} }) },
+  }, {
+    setTimeout(fn, ms) {
+      if (ms < 120_000) { delays.push(ms); queueMicrotask(fn); }
+      return 1;
+    },
+    clearTimeout() {},
+    fetch: async () => Response.json(percentages.length
+      ? { status: 'processing', progress: percentages.shift() }
+      : { status: 'completed', debrief: { id: 'done', stats: {} } }),
+  });
+  const result = await client.uploadSession('fixture', { uri: 'file:///sample' }, { recordingId: 'clip' });
+  assert.equal(result.debrief.id, 'done');
+  assert.deepEqual(delays, [5000, 10000, 20000, 30000, 30000, 5000]);
 });

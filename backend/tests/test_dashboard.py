@@ -374,3 +374,45 @@ def test_reflect_falls_back_when_openai_cannot_reply(reflection_api, failure):
 def test_fallback_reflection_handles_empty_context():
     reply = fallback_reflection([], "What worked?")
     assert "do not have a conversation" in reply
+
+
+def test_offline_conversation_belongs_to_capture_week_and_uses_meaningful_title():
+    old = {**ROW_1, "stats": {**ROW_1["stats"], "metadata": {
+        "started_at": "2026-06-29T09:00:00Z", "title": "Recorded conversation",
+    }}}
+    with patch("app.dashboard.datetime", _FrozenDatetime):
+        progress = build_progress([old])
+    assert progress.weeks[0].conversation_count == 0
+    assert progress.weeks[1].daily_minutes[0] == 20
+    assert conversation_item(old).title != "Recorded conversation"
+    for invalid in ("bad", "2099-01-01T00:00:00Z"):
+        old["stats"]["metadata"]["started_at"] = invalid
+        assert conversation_item(old).created_at == datetime.fromisoformat(ROW_1["created_at"])
+
+
+def test_weekly_reflection_only_sends_the_selected_accounts_weekly_metrics(reflection_api):
+    older = {**ROW_1, "stats": {**ROW_1["stats"], "metadata": {"started_at": "2026-06-29T12:00:00Z"}}}
+    foreign = {**older, "user_id": "user-2", "id": "00000000-0000-0000-0000-000000000105"}
+    client = _client([older, ROW_2, foreign], settings_row={"include_transcript_in_reflect": True})
+    with patch("app.dashboard.datetime", _FrozenDatetime):
+        for week_key, count in [("2026-06-29", 9), ("2026-07-06", 2)]:
+            reply = client.post(f"/reflect/week/{week_key}", json={"prompt": "What should I practice?"})
+            assert reply.status_code == 200
+            context = json.loads(reflection_api.call_args.args[0].content)["input"][-1]["content"]
+            assert week_key in context and f"Estimated questions: {count}." in context
+            for row in [ROW_1, ROW_2]:
+                for field in ("transcript", "observation", "id", "thing_to_try_next"):
+                    assert row[field] not in context
+
+
+def test_weekly_reflection_never_substitutes_the_latest_conversation(monkeypatch, reflection_api):
+    client = _client([ROW_1])
+    with patch("app.dashboard.datetime", _FrozenDatetime):
+        assert client.post("/reflect/week/2026-06-29", json={"prompt": "Missing"}).status_code == 404
+        assert client.post("/reflect/week/2026-07-07", json={"prompt": "Tuesday"}).status_code == 422
+        assert client.post("/reflect/week/2026-07-06", json={
+            "prompt": "Ambiguous", "conversation_id": ROW_1["id"],
+        }).status_code == 422
+        monkeypatch.setattr("app.reflection.settings.openai_api_key", "")
+        assert client.post("/reflect/week/2026-07-06", json={"prompt": "Offline"}).status_code == 503
+    reflection_api.assert_not_called()

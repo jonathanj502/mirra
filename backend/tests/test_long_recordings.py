@@ -296,3 +296,30 @@ def test_long_coaching_covers_every_part_with_bounded_context(monkeypatch):
     assert all(len(part) <= coaching.MAX_COACHING_CONTEXT for part in excerpts)
     assert 'Evidence notes covering the recording' in calls[-1][1]
     assert stats['metadata']['coaching_context_summarized'] is True
+
+
+def test_rejected_audio_does_not_block_later_recordings_or_escape_storage_budget(tmp_path, monkeypatch):
+    jobs = RecordingJobs(tmp_path)
+
+    def reject(*args):
+        raise HTTPException(422, 'Could not decode audio')
+
+    for number in range(4):
+        job = jobs.create('owner', RecordingUpload(recording_id=str(number), total_bytes=1, content_type='audio/mp4'))
+        jobs.append('owner', job['id'], 0, b'x')
+        jobs.enqueue('owner', job['id'])
+        assert jobs.process_one(reject)
+        assert jobs.status('owner', job['id'])['status'] == 'failed'
+
+    job = jobs.create('owner', RecordingUpload(recording_id='valid', total_bytes=1, content_type='audio/mp4'))
+    monkeypatch.setattr(recording_jobs, 'MAX_STORED_AUDIO_BYTES', 4)
+    with pytest.raises(HTTPException) as exc:
+        jobs.append('owner', job['id'], 0, b'y')
+    assert exc.value.status_code == 503
+    monkeypatch.setattr(recording_jobs, 'MAX_STORED_AUDIO_BYTES', 5)
+    assert jobs.append('owner', job['id'], 0, b'y')['uploaded_bytes'] == 1
+    jobs.create('owner', RecordingUpload(recording_id='sixth', total_bytes=1, content_type='audio/mp4'))
+    with pytest.raises(HTTPException) as full:
+        jobs.create('owner', RecordingUpload(recording_id='seventh', total_bytes=1, content_type='audio/mp4'))
+    assert full.value.status_code == 503
+    assert jobs.create('other', RecordingUpload(recording_id='free', total_bytes=1, content_type='audio/mp4'))

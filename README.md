@@ -38,6 +38,10 @@ npx expo run:android   # Android SDK + device/emulator
 
 Native directories are generated and ignored. `app/app.json`, `app/app.config.ts` and `app/plugins/` are canonical. The plugin preserves the Android microphone service and iOS audio-backup exclusion during prebuild. Put durable native changes in the plugin. Expo Go does not contain Mirra's Android recording service; use a native build.
 
+### Account setup
+
+Enable email sign-in and **Confirm email** in the Supabase project. Keep anonymous sign-in disabled. Allow the exact `mirra://auth` callback and the web origin, including `http://localhost:8081/` for local previews. The app checks confirmation policy before registration. New accounts use email and password. Existing usernames still sign in to their original accounts. See [release checks](docs/RELEASE.md#verified-email-and-recording-acceptance) for recovery, delivery and recording checks.
+
 ## Website and release checks
 
 ```sh

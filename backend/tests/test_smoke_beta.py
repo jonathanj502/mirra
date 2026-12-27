@@ -4,7 +4,7 @@ from uuid import uuid4
 import httpx
 import pytest
 
-from scripts import smoke_beta
+from scripts import smoke_beta, temporary_account
 
 
 @pytest.mark.parametrize("change", [None, "duration", "speaker", "model", "marker"])
@@ -44,15 +44,20 @@ def test_smoke_cleanup_requires_authoritative_matching_test_account(monkeypatch,
         return httpx.Response(status, json=payload, request=httpx.Request("GET", "https://test.supabase.co"))
 
     def request(method, path, **kwargs):
-        nonlocal generated_email
         if path == "/health":
             return response({"status": "ok"})
         if path == "/auth/status":
             return response({"username_password_ready": True})
-        if path == "/auth/username/sign-up":
-            generated_email = kwargs["json"]["username"] + "@users.mirra.local"
-            return response({"access_token": "untrusted", "user": {"id": user_id}})
+        assert path == "/auth/username/sign-in"
         raise RuntimeError("Stop after account validation")
+
+    def provision(url, **kwargs):
+        nonlocal generated_email
+        assert url.endswith("/auth/v1/admin/users")
+        generated_email = kwargs["json"]["email"]
+        return response({"id": user_id})
+
+    monkeypatch.setattr(smoke_beta.httpx, "post", provision)
 
     client.request.side_effect = request
     monkeypatch.setattr(smoke_beta.httpx, "Client", lambda **kwargs: client)
@@ -70,6 +75,6 @@ def test_smoke_cleanup_requires_authoritative_matching_test_account(monkeypatch,
     can_delete = own_account and valid_id and lookup_status == 200
     assert delete.call_count == int(can_delete)
     if valid_id:
-        assert lookup.call_args.args[0] == smoke_beta.settings.supabase_url.rstrip("/") + "/auth/v1/admin/users/" + user_id
+        assert lookup.call_args.args[0] == temporary_account.settings.supabase_url.rstrip("/") + "/auth/v1/admin/users/" + user_id
     if can_delete:
         assert delete.call_args.args[0] == lookup.call_args.args[0]

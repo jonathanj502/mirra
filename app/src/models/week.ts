@@ -5,6 +5,7 @@ export interface ConvListItem {
   id: string;
   title: string;
   when: string;
+  localDay: number;
   duration: string;
   tone: string;
   note: string;
@@ -15,6 +16,7 @@ export function toConvListItem(conversation: ConversationSummary): ConvListItem 
     id: conversation.id,
     title: conversation.title,
     when: formatConversationWhen(conversation.createdAt),
+    localDay: new Date(conversation.createdAt).setHours(0, 0, 0, 0),
     duration: formatDuration(Math.round(conversation.durationMinutes * 60)),
     tone: conversation.tone,
     note: conversation.note,
@@ -69,16 +71,21 @@ export interface Week {
   convsList: ConvListItem[];
 }
 
+export function consecutiveWeeks(previous?: string, current?: string) {
+  return !!previous && !!current && Date.parse(current) - Date.parse(previous) === 7 * 86_400_000;
+}
+
 export const DAY_LABELS = ['M', 'T', 'W', 'T', 'F', 'S', 'S'];
 
-export function fullDay(short: string): string {
-  return ({
-    Mon: 'Monday',
-    Tue: 'Tuesday',
-    Wed: 'Wednesday',
-    Thu: 'Thursday',
-    Fri: 'Friday',
-    Sat: 'Saturday',
-    Sun: 'Sunday',
-  } as Record<string, string>)[short] || short;
+// Never parse display text. Localized weekdays and date formats vary by device.
+export function groupConversations(items: ConvListItem[]) {
+  const days = new Map<number, ConvListItem[]>();
+  for (const item of items) {
+    const group = days.get(item.localDay) ?? [];
+    group.push(item);
+    days.set(item.localDay, group);
+  }
+  return [...days].sort(([a], [b]) => a - b).map(([day, rows]) => ({
+    day, label: new Date(day).toLocaleDateString(undefined, { weekday: 'long' }), items: rows,
+  }));
 }

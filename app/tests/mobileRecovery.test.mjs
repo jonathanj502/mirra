@@ -46,7 +46,7 @@ function hooks() {
   };
 }
 
-const consentGranted = { requestAIConsent: async () => true };
+const consentGranted = { requestAIConsent: async () => true, hasAIConsent: async () => true };
 const durationUnavailable = { async getAudioDuration() { throw new Error('Metadata unavailable'); } };
 const goals = load('data/coachingGoals.ts', {});
 
@@ -58,11 +58,11 @@ const http = load('api/http.ts', { '@/config/env': { env: { backendUrl: 'http://
 const flush = () => new Promise(resolve => setImmediate(resolve));
 
 test('OAuth callback removes credentials before session setup, preserves unrelated URL state, and cleans failed callbacks', async () => {
-  const window = { location: { href: '' }, history: { state: { key: 'router' },
+  const window = { location: { href: '', origin: 'http://localhost:8081' }, history: { state: { key: 'router' },
     replaceState(state, _, url) { assert.equal(state.key, 'router'); window.location.href = url; },
   } };
   let session;
-  let fail = false;
+  let exchanges = 0;
   const { createSessionFromUrl } = load('auth/AuthContext.tsx', {
     react: React, 'react-native': { Platform: { OS: 'web' } },
     '@react-native-async-storage/async-storage': {},
@@ -71,13 +71,15 @@ test('OAuth callback removes credentials before session setup, preserves unrelat
       const url = new URL(input);
       return { params: Object.fromEntries([...url.searchParams, ...new URLSearchParams(url.hash.slice(1))]) };
     } },
+    '@/api/pkce': { requirePkce() {} },
     '@/api/auth': {}, '@/api/supabase': { supabase: { auth: {
       async setSession(value) {
         assert.doesNotMatch(window.location.href, /access_token|refresh_token|provider_token/);
         session = value;
-        return { error: fail ? new Error('expired') : null };
+        return { error: null };
       },
       async exchangeCodeForSession(code) {
+        exchanges++;
         assert.equal(code, 'test-code');
         assert.equal(new URL(window.location.href).searchParams.has('code'), false);
         return { error: null };
@@ -86,15 +88,19 @@ test('OAuth callback removes credentials before session setup, preserves unrelat
   }, window);
   const callback = 'http://localhost:8081/?tab=profile#access_token=test-access&refresh_token=test-refresh&provider_token=test-provider&expires_in=3600&tab=record';
   window.location.href = callback;
-  await createSessionFromUrl(callback);
-  assert.deepEqual(session, { access_token: 'test-access', refresh_token: 'test-refresh' });
+  await assert.rejects(createSessionFromUrl(callback), /new sign-in link/);
+  assert.equal(session, undefined, 'Bearer credentials from a link cannot switch accounts');
   assert.equal(window.location.href, 'http://localhost:8081/?tab=profile#tab=record');
   window.location.href = 'http://localhost:8081/?code=test-code&tab=profile';
-  await createSessionFromUrl(window.location.href);
+  const codeUrl = window.location.href;
+  await Promise.all([createSessionFromUrl(codeUrl), createSessionFromUrl(codeUrl)]);
+  await createSessionFromUrl(codeUrl);
+  await createSessionFromUrl('http://localhost:8081/conversation?code=unrelated');
+  await createSessionFromUrl('http://localhost:8081/conversation?error=unrelated');
+  assert.equal(exchanges, 1);
   assert.equal(window.location.href, 'http://localhost:8081/?tab=profile');
-  fail = true;
-  window.location.href = callback;
-  await assert.rejects(createSessionFromUrl(callback), /expired/);
+  window.location.href = callback + '&error=expired';
+  await assert.rejects(createSessionFromUrl(window.location.href), /expired/);
   assert.doesNotMatch(window.location.href, /test-access|test-refresh|test-provider/);
 });
 
@@ -119,7 +125,7 @@ test('recording saves before upload, allows another offline clip, and retains th
     'expo-audio': {
       AudioModule: { requestRecordingPermissionsAsync: async () => ({ granted: true }) },
       setAudioModeAsync: async mode => { audioModes.push(mode); }, RecordingPresets: { HIGH_QUALITY: {} },
-      useAudioRecorderState: () => ({ durationMillis: 28_800_000 }),
+
       useAudioRecorder(options) {
         assert.equal(options.bitRate, 64000);
         assert.equal(options.numberOfChannels, 1);
@@ -166,17 +172,19 @@ test('recording saves before upload, allows another offline clip, and retains th
   assert.equal(render().error, 'Microphone is unavailable');
 });
 
-test('Android offers recording notifications once per launch and denial does not block capture', async () => {
+test('Android SDK 57 blocks capture until notification access is granted and notification Stop saves the clip', async () => {
   const state = hooks();
   const events = [];
   const saved = [];
   let finished;
   let sequence = 0;
   let accountUser = null;
+  let notifications = false;
   const { RecordingProvider } = load('hooks/useRecordAudio.ts', {
     react: state.react, 'react-native': { Platform: { OS: 'android', Version: 33 },
-      PermissionsAndroid: { PERMISSIONS: { POST_NOTIFICATIONS: 'notifications' }, async request(permission) {
-        assert.equal(permission, 'notifications'); events.push('permission'); return 'denied';
+      PermissionsAndroid: { RESULTS: { GRANTED: 'granted', NEVER_ASK_AGAIN: 'never' }, check: async () => notifications,
+        PERMISSIONS: { POST_NOTIFICATIONS: 'notifications' }, async request(permission) {
+        assert.equal(permission, 'notifications'); events.push('permission'); return 'never';
       } } },
     '@/auth/AuthContext': { useAuth: () => ({ user: accountUser }) }, '@/api/http': http,
     '@/storage/pendingRecordings': { recordingId: () => 'recording' },
@@ -188,7 +196,7 @@ test('Android offers recording notifications once per launch and denial does not
     'expo-audio': {
       AudioModule: { requestRecordingPermissionsAsync: async () => ({ granted: true }) },
       setAudioModeAsync: async mode => { if (mode.allowsRecording) assert.equal(mode.allowsBackgroundRecording, true); },
-      RecordingPresets: { HIGH_QUALITY: {} }, useAudioRecorderState: () => ({ durationMillis: 1000 }),
+      RecordingPresets: { HIGH_QUALITY: {} },
       useAudioRecorder(_options, callback) {
         finished ??= callback;
         return { async prepareToRecordAsync() { sequence++; }, record() { events.push('capture'); },
@@ -200,6 +208,12 @@ test('Android offers recording notifications once per launch and denial does not
   render();
   accountUser = { id: 'owner' };
   await render().startRecording();
+  assert.deepEqual(events, ['permission']);
+  assert.equal(render().needsNotificationSettings, true);
+  assert.equal(render().isRecording, false);
+  notifications = true;
+  await render().startRecording();
+  assert.equal(render().needsNotificationSettings, false);
   assert.deepEqual(events, ['permission', 'capture']);
   assert.equal(render().isRecording, true);
   await render().stopRecording();
@@ -579,7 +593,8 @@ test('website statistics reach the conversation screen, without fabricated legac
     react: state.react, 'react-native': { Platform: { OS: 'web' }, StyleSheet: { create: s => s }, useWindowDimensions: () => ({ width: 320 }) },
     'expo-router': { useLocalSearchParams: () => ({ id: 'statistics' }), useRouter: () => ({}) },
     '@/auth/AuthContext': auth, '@/api/client': api, '@/api/http': http, '@/data/coachingGoals': goals,
-    '@/hooks/useDebriefs': { useDebriefs: () => ({ debriefs: [debrief] }), toConversationListItem: () => ({ title: 'Conversation' }) },
+    '@/hooks/useAuthedFetch': { useAuthedFetch: () => ({ data: debrief, loading: false, error: null }) },
+    '@/hooks/useDebriefs': { toConversationListItem: () => ({ title: 'Conversation' }) },
     '@/utils/talkListen': { talkListenPercent: () => 50 }, '@/theme/tokens': { colors: {}, fonts: {} },
     '@/components/Screen': {}, '@/components/ui': {}, '@/components/Typography': {}, '@/components/Icon': { Icon: {} },
     '@/components/FloatingTabBar': {}, '@/components/ExpandableMetric': { ExpandableMetric: 'Metric' },
@@ -643,21 +658,25 @@ test('conversation deletion confirms on web and native, retains failures, and na
     stats: { talk_listen_ratio: 1, question_count: 1, interruption_count: 0,
       session_duration_minutes: 2, user_speech_duration_minutes: 1, estimated_wpm: 120 },
   });
-  const { AnalyticsScreen } = load('screens/AnalyticsScreen.tsx', {
+  const { AnalyticsScreen, transcriptPages } = load('screens/AnalyticsScreen.tsx', {
     '@/data/coachingGoals': goals,
     react: state.react,
     'react-native': { Platform: platform, Alert: { alert: (_title, _message, actions) => { buttons = actions; } },
       StyleSheet: { create: styles => styles }, useWindowDimensions: () => ({ width: 393 }) },
     'expo-router': { useLocalSearchParams: () => ({ id }), useRouter: () => ({ replace: path => destinations.push(path) }) },
     '@/auth/AuthContext': auth, '@/api/client': api, '@/api/http': http,
-    '@/hooks/useDebriefs': { useDebriefs: () => ({ debriefs: [debrief], loading: false }),
-      toConversationListItem: () => ({ title: 'A conversation', when: 'Today', duration: '2 min' }) },
+    '@/hooks/useAuthedFetch': { useAuthedFetch: () => ({ data: debrief, loading: false, error: null }) },
+    '@/hooks/useDebriefs': { toConversationListItem: () => ({ title: 'A conversation', when: 'Today', duration: '2 min' }) },
     '@/utils/talkListen': { talkListenPercent: () => 50 },
     '@/theme/tokens': { colors: {}, fonts: {} }, '@/components/Screen': {},
     '@/components/ui': {}, '@/components/Typography': {}, '@/components/Icon': { Icon: {} },
     '@/components/FloatingTabBar': {}, '@/components/ExpandableMetric': {},
     '@/components/ReflectCTA': {}, '@/components/charts': {}, '@/components/meters': {},
   }, { confirm: () => confirmed });
+  const transcript = 'x'.repeat(2399) + '🙂' + 'Speaker A: text.\n'.repeat(4000);
+  const pages = transcriptPages(transcript);
+  assert.equal(pages.join(''), transcript);
+  assert.ok(pages.every(page => page.length <= 2400 && !/[\uD800-\uDBFF]$/.test(page)));
   const render = () => state.render(AnalyticsScreen);
   function deleteButton(node) {
     if (!node || typeof node !== 'object') return;
@@ -735,7 +754,7 @@ test('AI consent requires explicit approval, survives restart per account, and c
 
   const accepted = consent.requestAIConsent('alice', true);
   await flush();
-  dialogs.at(-1).buttons.find(button => button.text === 'Allow').onPress();
+  dialogs.at(-1).buttons.find(button => button.text === 'I understand and allow AI').onPress();
   assert.equal(await accepted, true);
   assert.equal(await consent.hasAIConsent('alice'), true);
   const restarted = load('privacy/aiConsent.ts', dependencies);
@@ -749,7 +768,7 @@ test('AI consent requires explicit approval, survives restart per account, and c
   assert.equal(await bob, true);
   const firstRecording = restarted.requestAIConsent('bob', true);
   await flush();
-  assert.equal(dialogs.at(-1).title, 'Background recording');
+  assert.equal(dialogs.at(-1).title, 'Before you record');
   dialogs.at(-1).buttons[0].onPress();
   assert.equal(await firstRecording, false);
   assert.equal(await restarted.requestAIConsent('bob'), true);
@@ -786,6 +805,8 @@ test('Reflect preserves the draft and sends no message or fallback when consent 
   let choice = false;
   const sent = [];
   const { ReflectScreen } = load('screens/ReflectScreen.tsx', {
+    '@/components/RecordingBar': { RecordingBar: 'RecordingBar' },
+    '@/utils/confirm': confirmation,
     react: state.react,
     'react-native': { TextInput: 'TextInput', Platform: { OS: 'ios' }, StyleSheet: { create: styles => styles } },
     'react-native-safe-area-context': { useSafeAreaInsets: () => ({ top: 0, bottom: 0 }) },
@@ -828,6 +849,8 @@ test('Reflect keeps a newer draft through failed replies, retries and removal of
   const state = hooks();
   const requests = [];
   const { ReflectScreen } = load('screens/ReflectScreen.tsx', {
+    '@/components/RecordingBar': { RecordingBar: 'RecordingBar' },
+    '@/utils/confirm': confirmation,
     react: state.react,
     'react-native': { TextInput: 'TextInput', Platform: { OS: 'ios' }, StyleSheet: { create: styles => styles } },
     'react-native-safe-area-context': { useSafeAreaInsets: () => ({ top: 0, bottom: 0 }) },
@@ -879,6 +902,10 @@ test('Reflect keeps a newer draft through failed replies, retries and removal of
   assert.equal(input().props.value, 'Another draft');
   assert.equal(find(render(), 'Send message').props.disabled, false);
   assert.doesNotMatch(JSON.stringify(render()), /New unsent draft/);
+  await find(render(), 'Clear chat').props.onPress();
+  assert.equal(input().props.value, 'Another draft');
+  assert.doesNotMatch(JSON.stringify(render()), /First question|A reply/);
+  assert.equal(find(render(), 'Clear chat'), undefined);
 });
 test('native interruptions retain one original, including after media reset and missing metadata', async () => {
   const state = hooks();
@@ -907,7 +934,9 @@ test('native interruptions retain one original, including after media reset and 
   };
   const { RecordingProvider } = load('hooks/useRecordAudio.ts', {
     react: { ...state.react, useEffect: effect => effects.push(effect) },
-    'react-native': { Platform: { OS: 'android', Version: 32 } },
+    'react-native': { Platform: { OS: 'android', Version: 32 }, AppState: {
+      currentState: 'active', addEventListener: () => ({ remove() {} }),
+    } },
     '@/auth/AuthContext': { useAuth: () => ({ user: { id: account } }) }, '@/api/http': http, '@/privacy/aiConsent': consentGranted,
     '@/utils/audioDuration': { async getAudioDuration() {
       if (fileSeconds === null) throw new Error('Metadata unavailable');
@@ -920,9 +949,8 @@ test('native interruptions retain one original, including after media reset and 
       setAudioModeAsync: async () => {}, RecordingPresets: { HIGH_QUALITY: {} },
       // SDK 57 retains the first callback for the lifetime of this recorder.
       useAudioRecorder: (_, callback) => { listener ??= callback; return recorder; },
-      useAudioRecorderState: () => status,
     },
-  });
+  }, undefined, { setInterval: () => 1, clearInterval() {} });
   function render() {
     const result = state.render(() => RecordingProvider({ children: null })).props.value;
     effects.splice(0).forEach(effect => effect());
@@ -980,10 +1008,10 @@ test('microphone denial can recover after Settings without recreating the record
     './usePendingRecordings': { usePendingRecordings: () => ({}) },
     'expo-audio': {
       AudioModule: { async requestRecordingPermissionsAsync() { requests++; return permission; } },
-      setAudioModeAsync: async () => {}, RecordingPresets: { HIGH_QUALITY: {} },
-      useAudioRecorderState: () => ({ durationMillis: 0, canRecord: false, isRecording: false }),
+      setAudioModeAsync: async () => {}, setIsAudioActiveAsync: async () => {}, RecordingPresets: { HIGH_QUALITY: {} },
       useAudioRecorder: () => ({
         async prepareToRecordAsync() { prepared++; }, record() { starts++; }, uri: 'file:///clip.m4a',
+        get isRecording() { return starts > 1; }, async stop() {},
       }),
     },
   });
@@ -1001,6 +1029,11 @@ test('microphone denial can recover after Settings without recreating the record
   assert.equal(prepared, 1);
   assert.equal(starts, 1);
   assert.equal(render().needsMicrophoneSettings, false);
+  assert.equal(render().isRecording, false);
+  assert.match(render().error, /microphone did not start/);
+
+  await render().startRecording();
+  assert.equal(starts, 2);
   assert.equal(render().error, null);
   assert.equal(render().isRecording, true);
 });
@@ -1046,4 +1079,355 @@ test('Record screen exposes Settings recovery and explains an interrupted microp
   recording = { ...recording, needsMicrophoneSettings: false, isRecording: true, isRecordingPaused: true };
   assert.equal(settingsButton(render()), undefined);
   assert.match(JSON.stringify(render()), /Microphone interrupted · tap to stop and save/);
+});
+
+
+test('old AI and lock-screen choices require recording acknowledgement on every platform', async () => {
+  for (const OS of ['web', 'android', 'ios']) {
+    for (const legacy of ['recording', 'allowed']) {
+      const key = '@mirra/ai-consent/v1/owner';
+      const db = new Map([[key, legacy]]);
+      let allow = false;
+      const prompts = [];
+      const prompt = message => { prompts.push(message); return allow; };
+      const create = () => load('privacy/aiConsent.ts', {
+        '@react-native-async-storage/async-storage': {
+          getItem: async k => db.get(k), setItem: async (k, value) => db.set(k, value), removeItem: async k => db.delete(k),
+        },
+        'react-native': { Platform: { OS }, Alert: { alert(title, message, actions) {
+          assert.equal(title, 'Before you record');
+          actions[prompt(message) ? 1 : 0].onPress();
+        } } },
+      }, { confirm: prompt });
+      const consent = create();
+      assert.equal(await consent.hasAIConsent('owner'), true);
+      assert.equal(await consent.hasAIConsent('owner', true), false);
+      assert.equal(await consent.requestAIConsent('owner', true), false);
+      assert.match(prompts[0], /responsible.*local recording laws.*everyone’s consent/);
+      assert.match(prompts[0], /full conversation.*OpenAI/);
+      assert.equal(prompts[0].includes('screen locks'), OS !== 'web');
+      assert.equal(db.get(key), legacy);
+      allow = true;
+      assert.equal(await consent.requestAIConsent('owner', true), true);
+      assert.equal(await create().requestAIConsent('owner', true), true);
+      assert.equal(prompts.length, 2);
+      await consent.withdrawAIConsent('owner');
+      assert.equal(await create().hasAIConsent('owner', true), false);
+    }
+  }
+});
+
+test('denial, account switches, backgrounding and withdrawal during permission prompts cannot start the mic', async () => {
+  for (const scenario of ['declined', 'switched', 'withdrawn', 'background', 'success']) {
+    const state = hooks();
+    const appState = { currentState: 'active' };
+    let owner = 'owner';
+    let listener;
+    const calls = [];
+    const recorder = {
+      uri: '', getStatus: () => ({ durationMillis: 0, isRecording: false }),
+      async prepareToRecordAsync() {
+        calls.push('prepare');
+        if (scenario === 'switched') { owner = 'other'; render(); }
+        if (scenario === 'background') appState.currentState = 'background';
+      },
+      record() { calls.push('start'); }, async stop() { calls.push('release'); },
+    };
+    const { RecordingProvider } = load('hooks/useRecordAudio.ts', {
+      react: state.react, 'react-native': { Platform: { OS: 'web' }, AppState: appState },
+      '@/auth/AuthContext': { useAuth: () => ({ user: { id: owner } }) }, '@/api/http': http,
+      '@/privacy/aiConsent': {
+        async requestAIConsent(id, recording) {
+          assert.equal(recording, true);
+          calls.push('consent');
+          return scenario !== 'declined';
+        },
+        async hasAIConsent(id, recording) { assert.equal(recording, true); return scenario !== 'withdrawn'; },
+      },
+      '@/storage/pendingRecordings': { recordingId: () => 'clip' },
+      './usePendingRecordings': { usePendingRecordings: () => ({}) },
+      'expo-audio': {
+        AudioModule: { async requestRecordingPermissionsAsync() { calls.push('permission'); return { granted: true }; } },
+        setAudioModeAsync: async () => {}, RecordingPresets: { HIGH_QUALITY: {} },
+        useAudioRecorder: (_, callback) => { listener ??= callback; return recorder; },
+      },
+    });
+    const render = () => state.render(() => RecordingProvider({ children: null })).props.value;
+    const tap = render().toggleRecording;
+    await Promise.all([tap(), tap()]);
+    if (scenario === 'declined') assert.deepEqual(calls, ['consent']);
+    else if (scenario === 'success') {
+      assert.deepEqual(calls, ['consent', 'permission', 'prepare', 'start']);
+      listener({ isFinished: true, hasError: true, url: null });
+      assert.equal(render().hasUnsavedRecording, false, 'No permanent lock after terminal event without audio');
+      await render().toggleRecording();
+      assert.equal(render().isRecording, true);
+    } else assert.deepEqual(calls, ['consent', 'permission', 'prepare', 'release']);
+  }
+});
+
+test('signup checks the actual project policy before sending and refuses unexpected immediate sessions', async () => {
+  const calls = [];
+  const url = 'https://test.supabase.co';
+  let policy;
+  let reply;
+  const { authFetch } = load('api/supabase.ts', {
+    'react-native-url-polyfill/auto': {}, 'react-native': { Platform: { OS: 'ios' } }, '@react-native-async-storage/async-storage': {},
+    '@supabase/supabase-js': { createClient(_, __, options) {
+      assert.equal(options.auth.flowType, 'pkce');
+      assert.equal(options.auth.autoRefreshToken, false);
+      assert.equal(typeof options.global.fetch, 'function');
+    } },
+    '@/config/env': { env: { supabaseUrl: url, supabaseAnonKey: 'test' }, isSupabaseConfigured: true },
+  }, undefined, { fetch: async input => {
+    calls.push(input);
+    return Response.json(input.endsWith('/settings') ? policy : reply);
+  } });
+  const path = url + '/auth/v1/signup?redirect_to=mirra%3A%2F%2Fauth';
+  const enabled = { external: { email: true }, disable_signup: false, mailer_autoconfirm: false };
+  for (policy of [{}, { ...enabled, mailer_autoconfirm: true }, { ...enabled, disable_signup: true }, { ...enabled, external: {} }]) {
+    assert.equal((await authFetch(path)).status, 422);
+  }
+  assert.ok(calls.every(input => input.endsWith('/settings')));
+  policy = enabled;
+  reply = { access_token: 'unexpected', refresh_token: 'unexpected' };
+  const blocked = await authFetch(path);
+  assert.equal(blocked.ok, false);
+  assert.doesNotMatch(await blocked.text(), /unexpected/);
+  reply = { id: 'pending', email_confirmed_at: null };
+  assert.deepEqual(await (await authFetch(path)).json(), reply);
+  await authFetch(url + '/auth/v1/token');
+  assert.deepEqual(calls.slice(-2), [path, url + '/auth/v1/token']);
+});
+
+test('email signup and resend never adopt a session, while legacy login and PKCE recovery preserve account identity', async () => {
+  const state = hooks();
+  const effects = [];
+  const events = [];
+  let authEvent;
+  const stored = new Map();
+  const api = load('api/auth.ts', { '@/api/http': http });
+  const methods = {
+    getSession: async () => ({ data: { session: null } }),
+    onAuthStateChange(callback) { authEvent = callback; return { data: { subscription: { unsubscribe() {} } } }; },
+  };
+  for (const name of ['signUp', 'resend', 'signInWithPassword', 'resetPasswordForEmail', 'updateUser', 'setSession']) {
+    methods[name] = async (...args) => { events.push([name, ...args]); return { data: { session: null }, error: null }; };
+  }
+  const { AuthProvider } = load('auth/AuthContext.tsx', {
+    react: { ...state.react, useEffect: cb => effects.push(cb), useMemo: fn => fn() },
+    'react-native': { Platform: { OS: 'ios' }, Linking: { getInitialURL: async () => null, addEventListener() {} } },
+    'expo-auth-session': { makeRedirectUri: () => 'mirra://auth' }, 'expo-auth-session/build/QueryParams': {},
+    'expo-web-browser': { maybeCompleteAuthSession() {} },
+    '@react-native-async-storage/async-storage': { getItem: async k => stored.get(k) ?? null,
+      setItem: async (k, v) => stored.set(k, v), removeItem: async k => stored.delete(k) },
+    '@/api/pkce': { requirePkce() {} },
+    '@/api/auth': { ...api, usernameSignIn: async () => ({ access_token: 'old', refresh_token: 'legacy' }) },
+    '@/api/supabase': { authStorageKey: 'auth', supabase: { auth: methods } },
+  });
+  const render = () => state.render(() => AuthProvider({ children: null })).props.value;
+  render(); effects.splice(0).forEach(effect => effect()); await flush();
+  for (const id of ['fake', 'a@b', 'a@users.mirra.local', 'user@bad..domain', 'invalid email@example.org']) {
+    await assert.rejects(render().signUpWithPassword(id, 'password'), /email/);
+  }
+  const email = 'reader@example.org';
+  await render().signUpWithPassword(' ' + email + ' ', 'password');
+  await render().resendConfirmation(email);
+  assert.equal(render().session, null);
+  assert.deepEqual(events, [
+    ['signUp', { email, password: 'password', options: { emailRedirectTo: 'mirra://auth' } }],
+    ['resend', { email, type: 'signup', options: { emailRedirectTo: 'mirra://auth' } }],
+  ]);
+  await render().signInWithPassword('old_user', 'password');
+  assert.deepEqual(events.at(-1), ['setSession', { access_token: 'old', refresh_token: 'legacy' }]);
+  await render().signInWithPassword(email, 'password');
+  assert.equal(events.at(-1)[0], 'signInWithPassword');
+  await render().requestPasswordReset(email);
+  assert.deepEqual(events.at(-1), ['resetPasswordForEmail', email, { redirectTo: 'mirra://auth' }]);
+  await assert.rejects(render().updatePassword('new-password'), /reset email/);
+  const session = { user: { id: 'owner' }, access_token: 'test' };
+  authEvent('PASSWORD_RECOVERY', session);
+  assert.equal(render().recovering, true);
+  assert.equal(render().user, null, 'Do not upload audio during password reset');
+  assert.equal(stored.get('auth-password-recovery'), 'owner');
+  authEvent('TOKEN_REFRESHED', session);
+  assert.equal(render().recovering, true);
+  await render().updatePassword('new-password');
+  assert.deepEqual(events.at(-1), ['updateUser', { password: 'new-password' }]);
+  assert.equal(render().recovering, false);
+  assert.equal(stored.size, 0);
+  assert.equal(render().user.id, 'owner');
+  authEvent('PASSWORD_RECOVERY', session);
+  authEvent('SIGNED_IN', session);
+  assert.equal(render().recovering, false, 'Explicit sign-in supersedes an abandoned reset');
+  assert.equal(stored.size, 0);
+});
+
+
+test('Insights keeps every conversation regardless of date formatting and shows short clips in seconds', () => {
+  const time = load('utils/timeFormat.ts', {});
+  const week = load('models/week.ts', { '@/utils/timeFormat': time });
+  const items = ['2026-07-07T16:00:00', '2026-07-06T08:30:00', '2026-07-06T07:45:00'].map((createdAt, id) =>
+    week.toConvListItem({ id, createdAt, durationMinutes: 0.1 }));
+  items[1].when = 'lundi 6 juillet';
+  assert.equal(week.consecutiveWeeks('2026-06-29', '2026-07-06'), true);
+  assert.equal(week.consecutiveWeeks('2026-06-22', '2026-07-06'), false);
+  assert.equal(week.consecutiveWeeks('2026-07-06', '2026-06-29'), false);
+  const groups = week.groupConversations(items);
+  assert.deepEqual(groups.map(group => group.items.map(item => item.id)), [[1, 2], [0]]);
+  assert.equal(items[0].duration, '6 sec');
+});
+
+test('recording controls on a different tab stop or retry the same clip without starting another', async () => {
+  let stops = 0;
+  const control = { isRecording: true, async stopRecording() { stops++; } };
+  const { RecordingBar } = load('components/RecordingBar.tsx', {
+    react: React, 'react-native': { View: 'View', Pressable: 'Pressable', StyleSheet: { create: value => value } },
+    '@/components/Typography': { Body: 'Body' }, '@/theme/tokens': { colors: {}, fonts: {} },
+    '@/hooks/useRecordAudio': { useRecordAudio: () => control, RecordingTime: 'RecordingTime' },
+  });
+  assert.match(JSON.stringify(RecordingBar()), /Recording · /);
+  RecordingBar().props.children[1].props.onPress();
+  assert.equal(stops, 1);
+  control.isRecording = false;
+  control.isSavingRecording = true;
+  assert.equal(RecordingBar().props.children[1], null);
+  control.isSavingRecording = false;
+  control.hasUnsavedRecording = true;
+  assert.match(JSON.stringify(RecordingBar()), /Save again/);
+  control.hasUnsavedRecording = false;
+  assert.equal(RecordingBar(), null);
+});
+
+test('a stalled analysis yields the local queue without losing its audio', async () => {
+  let elapsed = 0;
+  let closed = false;
+  const client = load('api/client.ts', {
+    '@/api/http': http,
+    '@/storage/audioSource': { openAudioSource: async () => ({ size: 10, close() { closed = true; } }) },
+  }, undefined, {
+    Date: { now: () => elapsed },
+    fetch: async () => Response.json({ status: 'processing', progress: 25 }),
+    setTimeout: (fn, ms) => {
+      if (ms === 5000) { elapsed += 600000; return setTimeout(fn, 0); }
+      return setTimeout(fn, ms);
+    },
+  });
+  await assert.rejects(client.uploadSession('test', { uri: 'file://saved' }, { recordingId: 'stable' }),
+    error => error.status === 503 && /check again/.test(error.message));
+  assert.ok(closed);
+});
+
+test('native PKCE supports incomplete runtimes and refuses an unavailable digest without breaking launch', async () => {
+  const expo = {
+    CryptoDigestAlgorithm: { SHA256: 'SHA-256' },
+    getRandomValues: target => target.fill(23),
+    digest: (name, bytes) => crypto.subtle.digest(name, bytes),
+  };
+  const install = (target, OS = 'ios') => load('api/pkce.ts', {
+    'expo-crypto': expo, 'react-native': { Platform: { OS } },
+  }, undefined, { globalThis: target }).requirePkce;
+  for (const runtime of [{}, { crypto: {} }, { crypto: { subtle: {} } }]) {
+    install(runtime)();
+    const values = new Uint32Array(56);
+    assert.equal(runtime.crypto.getRandomValues(values), values);
+    assert.ok(values.every(n => n === 23));
+    const bytes = new TextEncoder().encode('test verifier');
+    assert.deepEqual(await runtime.crypto.subtle.digest({ name: 'SHA-256' }, bytes), await crypto.subtle.digest('SHA-256', bytes));
+    await assert.rejects(runtime.crypto.subtle.digest('other', bytes));
+  }
+  const builtIn = Object.freeze({ getRandomValues() {}, subtle: { digest() {} } });
+  const runtime = { crypto: builtIn };
+  install(runtime)();
+  assert.equal(runtime.crypto.getRandomValues, builtIn.getRandomValues);
+  assert.equal(runtime.crypto.subtle.digest, builtIn.subtle.digest);
+  assert.throws(install({ crypto: Object.freeze({}) }), { code: 'pkce_unavailable' });
+  assert.throws(install({}, 'web'), { code: 'pkce_unavailable' });
+});
+
+test('the installed Supabase client sends an S256 challenge from the native adapter', async () => {
+  const { createClient } = await import('@supabase/supabase-js');
+  const { webcrypto, createHash } = await import('node:crypto');
+  const original = Object.getOwnPropertyDescriptor(globalThis, 'crypto');
+  const storage = new Map();
+  try {
+    Object.defineProperty(globalThis, 'crypto', { configurable: true, value: {} });
+    const { requirePkce } = load('api/pkce.ts', {
+      'react-native': { Platform: { OS: 'android' } },
+      'expo-crypto': { CryptoDigestAlgorithm: { SHA256: 'SHA-256' },
+        getRandomValues: bytes => webcrypto.getRandomValues(bytes),
+        digest: (name, bytes) => webcrypto.subtle.digest(name, bytes) },
+    });
+    requirePkce();
+    const client = createClient('https://fixture.example.org', 'fixture', {
+      auth: { flowType: 'pkce', autoRefreshToken: false, detectSessionInUrl: false, storageKey: 'fixture',
+        storage: { getItem: k => storage.get(k) ?? null, setItem: (k, v) => storage.set(k, v), removeItem: k => storage.delete(k) } },
+      global: { fetch() { throw new Error('Unexpected network request'); } },
+    });
+    const { data, error } = await client.auth.signInWithOAuth({ provider: 'google', options: { skipBrowserRedirect: true } });
+    assert.ifError(error);
+    const verifier = JSON.parse(storage.get('fixture-code-verifier'));
+    const params = new URL(data.url).searchParams;
+    assert.equal(params.get('code_challenge_method'), 's256');
+    assert.equal(params.get('code_challenge'), createHash('sha256').update(verifier).digest('base64url'));
+    assert.ok(!data.url.includes(verifier));
+  } finally {
+    if (original) Object.defineProperty(globalThis, 'crypto', original);
+    else delete globalThis.crypto;
+  }
+});
+
+test('history pages retry, de-duplicate and never replace a newer refresh', async () => {
+  const state = hooks();
+  const row = id => ({ id, observation: 'Asked a question.', stats: { metadata: {}, sessionDurationMinutes: 1 } });
+  let data = [row('a'), row('b')];
+  const calls = [];
+  const { useDebriefs } = load('hooks/useDebriefs.ts', {
+    react: { ...state.react, useMemo: fn => fn() }, '@/auth/AuthContext': auth,
+    '@/api/client': { HISTORY_PAGE_SIZE: 2, fetchDebriefs: (_, offset) => new Promise((resolve, reject) => {
+      calls.push({ offset, resolve, reject });
+    }) },
+    '@/utils/timeFormat': { formatConversationWhen: () => '', formatDuration: () => '' },
+    '@/utils/talkListen': { talkListenPercent: () => 40 },
+    './useAuthedFetch': { useAuthedFetch: () => ({ data, setData: fn => { data = fn(data); } }) },
+  });
+  const render = () => state.render(useDebriefs);
+  const page = render().loadMore();
+  await render().loadMore();
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].offset, 2);
+  calls[0].reject(new Error('offline'));
+  await page;
+  assert.equal(render().pageError, true);
+  const retry = render().loadMore();
+  calls[1].resolve([row('b'), row('c')]);
+  await retry;
+  assert.equal(render().pageError, false);
+  assert.deepEqual(data.map(item => item.id), ['a', 'b', 'c']);
+  const late = render().loadMore();
+  assert.equal(calls[2].offset, 3);
+  data = [row('new'), row('a')];
+  calls[2].resolve([row('stale')]);
+  await late;
+  assert.deepEqual(data.map(item => item.id), ['new', 'a']);
+  const last = render().loadMore();
+  calls[3].resolve([row('b')]);
+  await last;
+  assert.equal(render().hasMore, false);
+});
+
+test('weekly coaching fails safely on older servers and never retries against the latest debrief', async () => {
+  const requests = [];
+  const client = load('api/client.ts', { '@/api/http': http, '@/storage/audioSource': {} }, undefined, {
+    fetch: async (url, init) => {
+      requests.push({ url, body: JSON.parse(init.body) });
+      return Response.json({ detail: 'Not Found' }, { status: 404 });
+    },
+  });
+  await assert.rejects(client.sendReflection('fixture', {
+    weekKey: '2026-06-29', prompt: 'What stands out?', messages: [],
+  }), /Weekly coaching is unavailable/);
+  assert.deepEqual(requests, [{
+    url: 'http://test.invalid/reflect/week/2026-06-29', body: { prompt: 'What stands out?', messages: [] },
+  }]);
 });

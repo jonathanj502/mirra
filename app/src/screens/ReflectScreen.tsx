@@ -8,9 +8,11 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useLocalSearchParams, useRouter } from 'expo-router';
 import Svg, { Circle, Path } from 'react-native-svg';
 import { Body, Serif, SerifItalic, Eyebrow } from '@/components/Typography';
+import { RecordingBar } from '@/components/RecordingBar';
 import { Icon } from '@/components/Icon';
 import { colors, fonts } from '@/theme/tokens';
-import { SEED_MESSAGES, STARTER_PROMPTS, ChatMessage } from '@/data/reflect';
+import { confirmAction } from '@/utils/confirm';
+import { SEED_MESSAGES, STARTER_PROMPTS, WEEK_PROMPTS, ChatMessage } from '@/data/reflect';
 import { friendlyErrorMessage } from '@/api/http';
 import { requestAIConsent } from '@/privacy/aiConsent';
 import { fetchDebrief, sendReflection } from '@/api/client';
@@ -49,7 +51,6 @@ function ContextPill({ subject }: { subject: string }) {
         <Body style={styles.contextLabel}>Reflecting on</Body>
         <Serif style={styles.contextSubject}>{subject}</Serif>
       </View>
-      <Icon.chevron color={colors.muted} />
     </View>
   );
 }
@@ -57,7 +58,13 @@ function ContextPill({ subject }: { subject: string }) {
 export function ReflectScreen() {
   const insets = useSafeAreaInsets();
   const router = useRouter();
-  const { id } = useLocalSearchParams<{ id?: string }>();
+  const { id, week } = useLocalSearchParams<{ id?: string; week?: string }>();
+  const weekKey = !id ? week : undefined;
+  const active = useRef(true);
+  useEffect(() => {
+    active.current = true;
+    return () => { active.current = false; };
+  }, []);
   const { accessToken, user } = useAuth();
   const sending = useRef(false);
   const [error, setError] = useState<string | null>(null);
@@ -98,7 +105,7 @@ export function ReflectScreen() {
     sending.current = true;
     setError(null);
     try {
-      if (!await requestAIConsent(user?.id)) {
+      if (!await requestAIConsent(user?.id) || !active.current) {
         sending.current = false;
         return;
       }
@@ -114,9 +121,9 @@ export function ReflectScreen() {
     try {
       if (!accessToken) throw new Error('Missing access token');
       const reply = await sendReflection(accessToken, {
-        conversationId: id,
+        conversationId: id, weekKey,
         prompt: msg,
-        messages: messages.slice(-30).map((message) => ({
+        messages: messages.slice(SEED_MESSAGES.length).slice(-12).map((message) => ({
           role: message.from === 'ai' ? 'assistant' : 'user',
           content: message.text,
         })),
@@ -132,6 +139,15 @@ export function ReflectScreen() {
       sending.current = false;
     }
   };
+
+  async function clearChat() {
+    if (sending.current || !await confirmAction(
+      'Clear this chat?', 'Remove these messages from this session? Your saved conversations and unsent draft will stay.', 'Clear', true
+    ) || sending.current || !active.current) return;
+    setMessages(SEED_MESSAGES);
+    setFailedMessage(null);
+    setError(null);
+  }
 
   const goBack = () => {
     if (router.canGoBack()) {
@@ -156,12 +172,22 @@ export function ReflectScreen() {
           <Eyebrow>Reflect with</Eyebrow>
           <SerifItalic style={styles.headerName}>Mirra</SerifItalic>
         </View>
-        <Icon.dots color={colors.muted} />
+        {messages.length > SEED_MESSAGES.length || failedMessage ? (
+          <Pressable accessibilityRole="button" accessibilityLabel="Clear chat" onPress={clearChat} disabled={thinking}
+            style={{ minWidth: 44, minHeight: 44, alignItems: 'center', justifyContent: 'center' }}>
+            <Body style={{ color: thinking ? colors.muted : colors.terracotta }}>Clear</Body>
+          </Pressable>
+        ) : <View style={{ width: 44 }} />}
       </View>
 
+      <RecordingBar />
+
       {/* Messages */}
-      <ScrollView ref={scrollerRef} style={{ flex: 1 }} contentContainerStyle={styles.messages} showsVerticalScrollIndicator={false}>
-        <ContextPill subject={subject} />
+      <ScrollView keyboardShouldPersistTaps="handled" ref={scrollerRef} style={{ flex: 1 }} contentContainerStyle={styles.messages} showsVerticalScrollIndicator={false}>
+        <ContextPill subject={weekKey ? 'Week of ' + weekKey : subject} />
+        {weekKey ? <Body style={{ fontSize: 13, color: colors.ink2 }}>
+          Weekly coaching uses the selected week’s totals and averages, without individual transcripts.
+        </Body> : null}
         <Body style={{ color: colors.muted, fontSize: 12, marginVertical: 12 }}>AI coaching can be wrong. It is not medical or mental-health advice. Chats stay in this session.</Body>
         {error ? <Body accessibilityRole="alert" style={{ color: colors.coral, marginBottom: 12 }}>{error}</Body> : null}
         {messages.map((m, i) => <ChatBubble key={i} from={m.from} text={m.text} />)}
@@ -184,8 +210,8 @@ export function ReflectScreen() {
 
       {/* Starter prompts */}
       {messages.length <= 3 && !thinking && !failedMessage && (
-        <ScrollView horizontal showsHorizontalScrollIndicator={false} style={styles.startersWrap} contentContainerStyle={{ gap: 8, paddingHorizontal: 14 }}>
-          {STARTER_PROMPTS.map((p, i) => (
+        <ScrollView keyboardShouldPersistTaps="handled" horizontal showsHorizontalScrollIndicator={false} style={styles.startersWrap} contentContainerStyle={{ gap: 8, paddingHorizontal: 14 }}>
+          {(weekKey ? WEEK_PROMPTS : STARTER_PROMPTS).map((p, i) => (
             <Pressable accessibilityRole="button" key={i} onPress={() => send(p)} style={styles.starter}>
               <Body style={styles.starterText}>{p}</Body>
             </Pressable>

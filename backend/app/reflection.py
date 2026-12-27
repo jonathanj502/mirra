@@ -8,7 +8,7 @@ from app.config import settings
 from app.coaching_goals import goal_instructions
 from app.models.settings import CoachingGoal
 from app.dashboard import talk_listen_percent, title_for
-from app.models.dashboard import ReflectRequest
+from app.models.dashboard import ProgressWeek, ReflectRequest
 
 _BASE_SYSTEM_PROMPT = (
     "You are Mirra, a concise conversation coach. Help the user reflect on a real "
@@ -66,6 +66,7 @@ def build_reflection_messages(
     coaching_tone: str = "warm_reflective",
     coaching_depth: str = "balanced",
     coaching_goal: CoachingGoal = "general",
+    week: ProgressWeek | None = None,
 ) -> list[dict[str, str]]:
     system = " ".join(
         [
@@ -83,7 +84,18 @@ def build_reflection_messages(
         if content:
             messages.append({"role": message.role, "content": content})
 
-    if rows:
+    if week is not None:
+        # Weekly coaching only uses aggregate estimates, even when the user
+        # allows excerpts for an individual conversation.
+        context = (
+            f"Week starting {week.week_key} (UTC). {week.conversation_count} conversations, "
+            f"{week.total_minutes:g} minutes. Mean talk share: {week.talk_listen_percent}%. "
+            f"Estimated questions: {week.total_questions}. Estimated interruptions: {week.interruption_count}. "
+            f"Minutes from Monday to Sunday: {week.daily_minutes}. "
+            "These are weekly estimates, not targets. No individual conversation or other week is supplied. "
+            "Ask about the user's goals before interpreting a change. Do not invent events, intent or trends."
+        )
+    elif rows:
         context = "\n\n".join(_debrief_context(row, include_transcript) for row in rows[:3])
     else:
         context = "No saved debrief is available yet."
@@ -104,6 +116,7 @@ def generate_reflection(
     coaching_depth: str = "balanced",
     include_transcript: bool = False,
     coaching_goal: CoachingGoal = "general",
+    week: ProgressWeek | None = None,
 ) -> str | None:
     if not settings.openai_api_key:
         return None
@@ -115,6 +128,7 @@ def generate_reflection(
         coaching_tone=coaching_tone,
         coaching_depth=coaching_depth,
         coaching_goal=coaching_goal,
+        week=week,
     )
     try:
         with OpenAI(api_key=settings.openai_api_key, timeout=30.0, max_retries=2) as client:

@@ -1,11 +1,12 @@
 import React, { createContext, useCallback, useContext, useEffect, useMemo, useState } from 'react';
-import { Linking, Platform } from 'react-native';
+import { AppState, Linking, Platform } from 'react-native';
 import { makeRedirectUri } from 'expo-auth-session';
 import * as QueryParams from 'expo-auth-session/build/QueryParams';
 import * as WebBrowser from 'expo-web-browser';
 import { Session, User } from '@supabase/supabase-js';
 import AsyncStorage from '@react-native-async-storage/async-storage';
-import { usernameSignIn, usernameSignUp } from '@/api/auth';
+import { requirePkce } from '@/api/pkce';
+import { isEmail, usernameSignIn } from '@/api/auth';
 import { authStorageKey, supabase } from '@/api/supabase';
 
 WebBrowser.maybeCompleteAuthSession();
@@ -17,9 +18,12 @@ interface AuthContextValue {
   user: User | null;
   accessToken: string | null;
   signInWithPassword: (username: string, password: string) => Promise<void>;
-  signUpWithPassword: (username: string, password: string) => Promise<void>;
+  signUpWithPassword: (email: string, password: string) => Promise<void>;
   signInWithGoogle: () => Promise<void>;
-  sendMagicLink: (email: string) => Promise<void>;
+  resendConfirmation: (email: string) => Promise<void>;
+  requestPasswordReset: (email: string) => Promise<void>;
+  recovering: boolean;
+  updatePassword: (password: string) => Promise<void>;
   signOut: () => Promise<void>;
 }
 
@@ -32,9 +36,17 @@ function authRedirectUrl() {
   return makeRedirectUri({ scheme: 'mirra', path: 'auth' });
 }
 
+const recoveryKey = authStorageKey + '-password-recovery';
+let pendingCode: string | undefined;
+let lastExchangedCode: string | undefined;
+
 export async function createSessionFromUrl(url: string | null) {
   if (!url) return;
 
+  const target = new URL(url);
+  const expected = new URL(authRedirectUrl());
+  if (target.protocol !== expected.protocol || target.host !== expected.host ||
+      target.pathname.replace(/\/$/, '') !== expected.pathname.replace(/\/$/, '')) return;
   const { params, errorCode } = QueryParams.getQueryParams(url);
   if (Platform.OS === 'web' && typeof window !== 'undefined' &&
       (params.access_token || params.refresh_token || params.code || params.error || errorCode)) {
@@ -48,35 +60,38 @@ export async function createSessionFromUrl(url: string | null) {
     cleanUrl.hash = hash.toString();
     window.history.replaceState(window.history.state, '', cleanUrl.toString());
   }
-  if (errorCode) throw new Error(errorCode);
-  if (params.error) throw new Error(params.error_description || params.error);
+  if (params.error === 'access_denied') throw new Error('Sign-in was cancelled.');
+  if (errorCode || params.error) throw new Error('This link expired or is invalid. Request a fresh email and try again.');
+  if (!params.code && !params.access_token && !params.refresh_token) return;
 
-  const accessToken = params.access_token;
-  const refreshToken = params.refresh_token;
+  // Never adopt bearer credentials from a deep link. Only the originating
+  // installation can exchange the PKCE code. Native callbacks may arrive twice.
   const code = params.code;
-
-  if (code) {
+  if (!code) throw new Error('Request a new sign-in link on this device. If you confirmed your email, sign in with your password.');
+  if (pendingCode || lastExchangedCode === code) return;
+  pendingCode = code;
+  try {
     const { error } = await supabase.auth.exchangeCodeForSession(code);
-    if (error) throw error;
-    return;
-  }
-
-  if (accessToken && refreshToken) {
-    const { error } = await supabase.auth.setSession({
-      access_token: accessToken,
-      refresh_token: refreshToken,
-    });
-    if (error) throw error;
+    if (error) throw new Error('Open the latest link on the device that requested it. If you confirmed your email elsewhere, sign in with your password.');
+    lastExchangedCode = code;
+  } finally {
+    pendingCode = undefined;
   }
 }
 
 export function AuthProvider({ children }: { children: React.ReactNode }) {
   const [initializing, setInitializing] = useState(true);
+  const [recoveryOwner, setRecoveryOwner] = useState<string | null | undefined>(undefined);
   const [authError, setAuthError] = useState<string | null>(null);
   const [session, setSession] = useState<Session | null>(null);
 
+  const recovering = !!session && recoveryOwner === session.user.id;
+
   useEffect(() => {
     let mounted = true;
+    AsyncStorage.getItem(recoveryKey).catch(() => null).then(owner => {
+      if (mounted) setRecoveryOwner(current => current === undefined ? owner : current);
+    });
     let authChanged = false;
     // Let a previously signed-in user record offline even when their access token has expired.
     // Uploads still require a refreshed, server-verified session for this same account.
@@ -100,6 +115,13 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       if (!mounted || (event === 'INITIAL_SESSION' && !nextSession)) return;
       authChanged = true;
       if (nextSession) setAuthError(null);
+      if (event === 'PASSWORD_RECOVERY' && nextSession) {
+        setRecoveryOwner(nextSession.user.id);
+        void AsyncStorage.setItem(recoveryKey, nextSession.user.id).catch(() => {});
+      } else if (event === 'SIGNED_OUT' || event === 'SIGNED_IN') {
+        setRecoveryOwner(null);
+        void AsyncStorage.removeItem(recoveryKey).catch(() => {});
+      }
       setSession(nextSession);
       setInitializing(false);
     });
@@ -110,6 +132,48 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     };
   }, []);
 
+  const expiresAt = session?.expires_at;
+  useEffect(() => {
+    if (Platform.OS === 'web' || !expiresAt) return;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    let active = !AppState.currentState || AppState.currentState === 'active';
+    let disposed = false;
+    let checking = false;
+    let retryMs = 60_000;
+    // getSession refreshes inside auth-js's 90 second expiry margin and
+    // publishes TOKEN_REFRESHED. There is no periodic SDK timer on native.
+    const dueIn = () => expiresAt * 1000 - Date.now() - 60_000;
+    function schedule(delay: number) {
+      clearTimeout(timer);
+      if (active && !disposed && !checking) {
+        timer = setTimeout(check, Math.min(Math.max(delay, 0), 2_147_000_000));
+      }
+    }
+    async function check() {
+      if (!active || disposed || checking) return;
+      checking = true;
+      try {
+        const { data, error } = await supabase.auth.getSession();
+        if (!error && data.session?.expires_at && data.session.expires_at !== expiresAt) return;
+      } catch { /* Keep the cached account available offline. */ }
+      finally { checking = false; }
+      schedule(retryMs);
+      retryMs = Math.min(300_000, retryMs * 2);
+    }
+    // Startup already called getSession, including for expired offline accounts.
+    const delay = dueIn();
+    schedule(delay > 0 ? delay : retryMs);
+    const subscription = AppState.addEventListener('change', state => {
+      active = state === 'active';
+      schedule(dueIn());
+    });
+    return () => {
+      disposed = true;
+      clearTimeout(timer);
+      subscription.remove();
+    };
+  }, [expiresAt, session?.user.id]);
+
   useEffect(() => {
     const onError = (error: unknown) => setAuthError(error instanceof Error ? error.message : 'Could not complete sign-in. Please try again.');
     Linking.getInitialURL().then(createSessionFromUrl).catch(onError);
@@ -117,16 +181,15 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     return () => sub.remove();
   }, []);
 
-  const sendMagicLink = useCallback(async (email: string) => {
-    const { error } = await supabase.auth.signInWithOtp({
-      email,
-      options: { emailRedirectTo: authRedirectUrl() },
-    });
-    if (error) throw error;
-  }, []);
-
-  const signInWithPassword = useCallback(async (username: string, password: string) => {
-    const session = await usernameSignIn(username, password);
+  const signInWithPassword = useCallback(async (identifier: string, password: string) => {
+    setAuthError(null);
+    if (identifier.includes('@')) {
+      const { error } = await supabase.auth.signInWithPassword({ email: identifier.trim(), password });
+      if (error) throw error;
+      return;
+    }
+    // Keep the same Supabase user ID, history and offline queue for old accounts.
+    const session = await usernameSignIn(identifier, password);
     const { error } = await supabase.auth.setSession({
       access_token: session.access_token,
       refresh_token: session.refresh_token,
@@ -134,16 +197,44 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     if (error) throw error;
   }, []);
 
-  const signUpWithPassword = useCallback(async (username: string, password: string) => {
-    const session = await usernameSignUp(username, password);
-    const { error } = await supabase.auth.setSession({
-      access_token: session.access_token,
-      refresh_token: session.refresh_token,
+  const signUpWithPassword = useCallback(async (email: string, password: string) => {
+    setAuthError(null);
+    if (!isEmail(email)) throw new Error('Enter an email address you can check.');
+    requirePkce();
+    const { error } = await supabase.auth.signUp({
+      email: email.trim(), password, options: { emailRedirectTo: authRedirectUrl() },
     });
     if (error) throw error;
   }, []);
+
+  const resendConfirmation = useCallback(async (email: string) => {
+    setAuthError(null);
+    if (!isEmail(email)) throw new Error('Enter your email address.');
+    requirePkce();
+    const { error } = await supabase.auth.resend({
+      type: 'signup', email: email.trim(), options: { emailRedirectTo: authRedirectUrl() },
+    });
+    if (error) throw error;
+  }, []);
+
+  const requestPasswordReset = useCallback(async (email: string) => {
+    setAuthError(null);
+    if (!isEmail(email)) throw new Error('Enter your email address.');
+    requirePkce();
+    const { error } = await supabase.auth.resetPasswordForEmail(email.trim(), { redirectTo: authRedirectUrl() });
+    if (error) throw error;
+  }, []);
+
+  const updatePassword = useCallback(async (password: string) => {
+    if (!recovering) throw new Error('Request a new password reset email.');
+    const { error } = await supabase.auth.updateUser({ password });
+    if (error) throw error;
+    setRecoveryOwner(null);
+    await AsyncStorage.removeItem(recoveryKey).catch(() => {});
+  }, [recovering]);
 
   const signInWithGoogle = useCallback(async () => {
+    requirePkce();
     const redirectTo = authRedirectUrl();
     const { data, error } = await supabase.auth.signInWithOAuth({
       provider: 'google',
@@ -169,18 +260,18 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
 
   const value = useMemo<AuthContextValue>(
     () => ({
-      initializing,
+      initializing: initializing || recoveryOwner === undefined,
       authError,
       session,
-      user: session?.user ?? null,
-      accessToken: session?.access_token ?? null,
+      user: recovering || recoveryOwner === undefined ? null : session?.user ?? null,
+      accessToken: recovering || recoveryOwner === undefined ? null : session?.access_token ?? null,
       signInWithPassword,
       signUpWithPassword,
       signInWithGoogle,
-      sendMagicLink,
+      resendConfirmation, requestPasswordReset, recovering, updatePassword,
       signOut,
     }),
-    [initializing, authError, session, signInWithPassword, signUpWithPassword, signInWithGoogle, sendMagicLink, signOut]
+    [initializing, recoveryOwner, authError, session, signInWithPassword, signUpWithPassword, signInWithGoogle, resendConfirmation, requestPasswordReset, recovering, updatePassword, signOut]
   );
 
   return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>;

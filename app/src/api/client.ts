@@ -275,10 +275,13 @@ function toProgressWeek(raw: RawProgressWeek): ProgressWeekSummary {
 }
 
 function toProgressSummary(raw: RawProgressSummary): ProgressSummary {
+  // The API returns newest first. The pager places older weeks to the left.
+  const current = raw.weeks[raw.current_week_index]?.week_key;
+  const weeks = raw.weeks.map(toProgressWeek).sort((a, b) => a.weekKey.localeCompare(b.weekKey));
   return {
     generatedAt: raw.generated_at,
-    currentWeekIndex: raw.current_week_index,
-    weeks: raw.weeks.map(toProgressWeek),
+    currentWeekIndex: current ? weeks.findIndex(week => week.weekKey === current) : Math.max(0, weeks.length - 1),
+    weeks,
   };
 }
 
@@ -324,8 +327,10 @@ export async function fetchUsage(token: string): Promise<UsageSummary> {
   return toUsage(raw);
 }
 
-export async function fetchDebriefs(token: string): Promise<DebriefCard[]> {
-  const raw = await fetch(endpoint('/debriefs'), {
+export const HISTORY_PAGE_SIZE = 25;
+
+export async function fetchDebriefs(token: string, offset = 0): Promise<DebriefCard[]> {
+  const raw = await fetch(endpoint(`/debriefs?limit=${HISTORY_PAGE_SIZE}&offset=${offset}&include_transcript=false`), {
     headers: { Authorization: `Bearer ${token}` },
   }).then((r) => parseResponse<RawDebrief[]>(r));
   return raw.map(toDebrief);
@@ -390,9 +395,10 @@ export async function updateUserSettings(token: string, patch: Partial<UserSetti
 
 export async function sendReflection(
   token: string,
-  payload: { conversationId?: string; prompt: string; messages: ReflectMessage[] }
+  payload: { conversationId?: string; weekKey?: string; prompt: string; messages: ReflectMessage[] }
 ): Promise<{ reply: string; usedModel: boolean }> {
-  const raw = await fetch(endpoint('/reflect'), {
+  const path = payload.weekKey ? '/reflect/week/' + encodeURIComponent(payload.weekKey) : '/reflect';
+  const raw = await fetch(endpoint(path), {
     method: 'POST',
     headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
     body: JSON.stringify({
@@ -400,7 +406,12 @@ export async function sendReflection(
       prompt: payload.prompt,
       messages: payload.messages,
     }),
-  }).then((r) => parseResponse<{ reply: string; used_model: boolean }>(r));
+  }).then((r) => {
+    if (payload.weekKey && (r.status === 404 || r.status === 405)) {
+      throw new ApiError('Weekly coaching is unavailable for that week. Refresh Progress or try again after the server is updated.', r.status);
+    }
+    return parseResponse<{ reply: string; used_model: boolean }>(r);
+  });
   return { reply: raw.reply, usedModel: raw.used_model };
 }
 
@@ -453,14 +464,28 @@ export async function uploadSession(
       if (state.uploaded_bytes <= offset) throw new Error('The upload did not advance. Your saved audio will resume.');
     }
     if (state.status === 'uploading') state = await request(`${path}/complete`, { method: 'POST' });
+    let lastProgress = '';
+    let lastProgressAt = Date.now();
+    let pollMs = 5000;
     while (state.status !== 'completed') {
       if (state.status === 'failed') throw new ApiError(state.error || 'Could not finish processing.', state.error_status || 503);
       if (state.status === 'cancelled') throw new ApiError('This recording was discarded.', 410);
       if (!['queued', 'processing'].includes(state.status)) throw new Error('Invalid recording status from server.');
+      // A stalled remote job must not monopolize the local queue indefinitely.
+      const progress = `${state.status}:${state.progress}`;
+      if (progress !== lastProgress) {
+        lastProgress = progress;
+        lastProgressAt = Date.now();
+        pollMs = 5000;
+      } else if (Date.now() - lastProgressAt >= 10 * 60_000) {
+        throw new ApiError('Still processing. Mirra will check again automatically.', 503);
+      } else {
+        pollMs = Math.min(30_000, pollMs * 2);
+      }
       options?.onProgress?.(state.status === 'queued' ? 'Waiting for processing' : `Processing · ${state.progress}%`);
       await new Promise<void>((resolve, reject) => {
         const abort = () => { clearTimeout(timer); reject(new Error('Upload paused.')); };
-        const timer = setTimeout(() => { signal?.removeEventListener('abort', abort); resolve(); }, 5000);
+        const timer = setTimeout(() => { signal?.removeEventListener('abort', abort); resolve(); }, pollMs);
         if (signal?.aborted) abort();
         else signal?.addEventListener('abort', abort, { once: true });
       });
@@ -474,7 +499,13 @@ export async function uploadSession(
 }
 
 export async function discardRecording(token: string, recordingId: string): Promise<void> {
-  await fetch(endpoint(`/recordings/${encodeURIComponent(recordingId)}`), {
-    method: 'DELETE', headers: { Authorization: `Bearer ${token}` },
-  }).then(r => parseResponse<void>(r));
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 30_000);
+  try {
+    await fetch(endpoint(`/recordings/${encodeURIComponent(recordingId)}`), {
+      method: 'DELETE', headers: { Authorization: `Bearer ${token}` }, signal: controller.signal,
+    }).then(r => parseResponse<void>(r));
+  } finally {
+    clearTimeout(timer);
+  }
 }

@@ -1,9 +1,10 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   ActivityIndicator,
   KeyboardAvoidingView,
   Platform,
   Pressable,
+  ScrollView,
   StyleSheet,
   TextInput,
   View,
@@ -13,158 +14,215 @@ import { colors, fonts } from '@/theme/tokens';
 import { isSupabaseConfigured } from '@/config/env';
 import { useAuth } from '@/auth/AuthContext';
 import { AuthStatus, fetchAuthStatus } from '@/api/status';
+import { isEmail } from '@/api/auth';
 
-type Mode = 'sign-in' | 'sign-up';
+type Mode = 'sign-in' | 'sign-up' | 'confirm' | 'forgot' | 'reset';
+const titles: Record<Mode, string> = {
+  'sign-in': 'Welcome back.',
+  'sign-up': 'Create your account.',
+  confirm: 'Check your inbox.',
+  forgot: 'Reset your password.',
+  reset: 'Choose a new password.',
+};
+const actions: Record<Mode, string> = {
+  'sign-in': 'Sign in', 'sign-up': 'Send confirmation email', confirm: 'Resend confirmation',
+  forgot: 'Send reset link', reset: 'Save new password',
+};
+
+function authMessage(error: unknown) {
+  const code = (error as { code?: string })?.code;
+  const status = (error as { status?: number })?.status;
+  if (code === 'pkce_unavailable') return 'Use an updated app or a secure browser connection to continue.';
+  if (code === 'signup_disabled') return 'Verified sign-up is unavailable right now. Please try again later.';
+  if (status === 401 || code === 'invalid_credentials') return 'Check your email or username and password.';
+  if (code === 'email_not_confirmed') return 'Confirm your email before signing in.';
+  if (status === 429 || code === 'over_email_send_rate_limit' || code === 'over_request_rate_limit') {
+    return 'Please wait a minute before trying again.';
+  }
+  if (code === 'weak_password') return 'Choose a stronger password with letters, numbers and symbols.';
+  if (code === 'same_password') return 'Choose a password you haven’t used before.';
+  if (code === 'user_already_exists' || code === 'email_exists') return 'Try signing in or resetting your password.';
+  return 'Could not finish this step. Check your connection and try again.';
+}
 
 export function AuthScreen() {
-  const { signInWithPassword, signUpWithPassword, signInWithGoogle, authError } = useAuth();
-  const [mode, setMode] = useState<Mode>('sign-in');
-  const [username, setUsername] = useState('');
+  const auth = useAuth();
+  const [mode, setMode] = useState<Mode>(auth.recovering ? 'reset' : 'sign-in');
+  const [identifier, setIdentifier] = useState('');
   const [password, setPassword] = useState('');
   const [sending, setSending] = useState(false);
   const [message, setMessage] = useState('');
   const [status, setStatus] = useState<AuthStatus | null>(null);
+  const [checking, setChecking] = useState(true);
+  const statusRequest = useRef<AbortController | null>(null);
+  const lock = useRef(false);
+  const passwordField = useRef<TextInput>(null);
+  const signIn = mode === 'sign-in';
+  const signUp = mode === 'sign-up';
+  const reset = mode === 'reset';
+  const address = identifier.trim();
+  const email = isEmail(address);
+  const validName = email || (signIn && /^[a-z0-9_]{3,24}$/i.test(address));
+  const wantsPassword = signUp || signIn || reset;
+  const ready = isSupabaseConfigured && (!signUp || (!checking && status?.emailSignupReady)) &&
+    (reset || validName) && (!wantsPassword || password.length >= (signIn ? 6 : 8));
 
-  const isSignUp = mode === 'sign-up';
-  const usernameReady = status?.usernamePasswordReady ?? true;
-  const googleReady = status?.googleEnabled ?? true;
-  const canSubmit = isSupabaseConfigured && usernameReady && username.trim().length >= 3 && password.length >= 6;
-
+  function refreshStatus() {
+    if (!isSupabaseConfigured || statusRequest.current) return;
+    const request = new AbortController();
+    statusRequest.current = request;
+    setChecking(true);
+    const timeout = setTimeout(() => request.abort(), 12_000);
+    void fetchAuthStatus(request.signal).catch(() => null).then(result => {
+      clearTimeout(timeout);
+      if (statusRequest.current !== request) return;
+      statusRequest.current = null;
+      setStatus(result);
+      setChecking(false);
+    });
+  }
   useEffect(() => {
-    if (!isSupabaseConfigured) return;
-    fetchAuthStatus()
-      .then(setStatus)
-      .catch(() => setStatus(null));
+    refreshStatus();
+    return () => {
+      statusRequest.current?.abort();
+      statusRequest.current = null;
+    };
   }, []);
 
-  async function submit() {
-    const name = username.trim();
-    if (!canSubmit || sending) return;
+  function change(next: Mode) {
+    if (lock.current) return;
+    setMode(next);
+    setMessage('');
+    setPassword('');
+    if (!email && next !== 'sign-in') setIdentifier('');
+    if (next === 'sign-up' && !status?.emailSignupReady) refreshStatus();
+  }
+
+  async function submit(action: Mode | 'google' | 'cancel' = mode) {
+    if (lock.current || (!ready && action !== 'google' && action !== 'cancel')) return;
+    lock.current = true;
     setSending(true);
     setMessage('');
     try {
-      if (isSignUp) {
-        await signUpWithPassword(name, password);
-        setMessage('Account created.');
-      } else {
-        await signInWithPassword(name, password);
+      switch (action) {
+        case 'sign-in': await auth.signInWithPassword(address, password); break;
+        case 'sign-up':
+          await auth.signUpWithPassword(address, password);
+          setPassword('');
+          setMode('confirm');
+          break;
+        case 'confirm':
+          await auth.resendConfirmation(address);
+          setMessage('Check your inbox and spam folder for the latest link.');
+          break;
+        case 'forgot':
+          await auth.requestPasswordReset(address);
+          setMessage('If this email belongs to an account, open the latest reset link on this device.');
+          break;
+        case 'reset': await auth.updatePassword(password); break;
+        case 'google': await auth.signInWithGoogle(); break;
+        case 'cancel': await auth.signOut(); break;
       }
     } catch (error) {
-      const reason = error instanceof Error ? error.message : 'Try again in a moment.';
-      setMessage(`${isSignUp ? 'Could not create your account.' : 'Could not sign you in.'} ${reason}`);
+      if ((error as { code?: string })?.code === 'email_not_confirmed' && email) {
+        setPassword('');
+        setMode('confirm');
+      }
+      setMessage(authMessage(error));
     } finally {
+      lock.current = false;
       setSending(false);
     }
   }
 
-  async function continueWithGoogle() {
-    if (sending || !isSupabaseConfigured || !googleReady) {
-      if (!googleReady) setMessage('Google sign-in is not enabled in Supabase yet.');
-      return;
-    }
-    setSending(true);
-    setMessage('');
-    try {
-      await signInWithGoogle();
-    } catch (error) {
-      const reason = error instanceof Error ? error.message : 'Try again in a moment.';
-      setMessage(`Could not start Google sign-in. ${reason}`);
-    } finally {
-      setSending(false);
-    }
-  }
+  const copy = signIn ? 'Use your email or existing username to find your conversations.'
+    : signUp ? 'Verify an email you can access. You’ll also use it to recover your password.'
+    : mode === 'confirm' ? `Open the confirmation link sent to ${address} on this device. Already confirmed? Sign in with your password.`
+    : reset ? `Set a new password for ${auth.session?.user.email ?? 'your account'}.`
+    : 'Enter your account email. Username-only accounts can’t receive reset links. Use the original username and password to keep your history.';
 
   return (
-    <KeyboardAvoidingView
-      style={styles.root}
-      behavior={Platform.OS === 'ios' ? 'padding' : 'height'}
-    >
-      <View style={styles.content}>
+    <KeyboardAvoidingView style={styles.root} behavior={Platform.OS === 'ios' ? 'padding' : 'height'}>
+      <ScrollView contentContainerStyle={styles.content} keyboardShouldPersistTaps="handled" contentInsetAdjustmentBehavior="automatic">
         <Eyebrow>Mirra</Eyebrow>
-        <Serif style={styles.title}>
-          {isSignUp ? 'Create your' : 'Sign in to'}{'\n'}
-          your conversations.
-        </Serif>
-        <Body style={styles.copy}>
-          Use a username and password, or continue with Google.
-        </Body>
-
+        <Serif accessibilityRole="header" style={styles.title}>{titles[mode]}</Serif>
+        <Body style={styles.copy}>{copy}</Body>
         {!isSupabaseConfigured ? (
-          <View style={styles.notice}>
-            <Body style={styles.noticeText}>
-              Add EXPO_PUBLIC_SUPABASE_URL and EXPO_PUBLIC_SUPABASE_ANON_KEY to enable sign-in.
-            </Body>
-          </View>
+          <Body accessibilityRole="alert" style={styles.noticeText}>Sign-in isn’t configured for this build.</Body>
         ) : (
           <>
-            {!usernameReady ? (
-              <View style={styles.notice}>
-                <Body style={styles.noticeText}>
-                  Username sign-up needs the backend Supabase service-role key.
-                </Body>
+            {signIn || signUp ? (
+              <View style={styles.modeSwitch}>
+                {(['sign-in', 'sign-up'] as const).map(next => (
+                  <Pressable key={next} accessibilityRole="button" accessibilityState={{ selected: mode === next }}
+                    disabled={sending} onPress={() => change(next)} style={[styles.modeButton, mode === next && styles.modeButtonActive]}>
+                    <Body style={[styles.modeText, mode === next && styles.modeTextActive]}>{next === 'sign-in' ? 'Sign in' : 'Sign up'}</Body>
+                  </Pressable>
+                ))}
               </View>
             ) : null}
-
-            <View style={styles.modeSwitch}>
-              <Pressable onPress={() => setMode('sign-in')} style={[styles.modeButton, mode === 'sign-in' && styles.modeButtonActive]}>
-                <Body style={[styles.modeText, mode === 'sign-in' && styles.modeTextActive]}>Sign in</Body>
+            {signUp && checking ? (
+              <Body accessibilityLiveRegion="polite" style={styles.noticeText}>Checking email sign-up…</Body>
+            ) : signUp && !status?.emailSignupReady ? (
+              <Pressable accessibilityRole="button" style={styles.notice} onPress={refreshStatus}>
+                <Body style={styles.noticeText}>Verified sign-up is unavailable right now. Tap to check again.</Body>
               </Pressable>
-              <Pressable onPress={() => setMode('sign-up')} style={[styles.modeButton, mode === 'sign-up' && styles.modeButtonActive]}>
-                <Body style={[styles.modeText, mode === 'sign-up' && styles.modeTextActive]}>Sign up</Body>
+            ) : null}
+            {!reset && mode !== 'confirm' ? (
+              <TextInput value={identifier} onChangeText={setIdentifier} editable={!sending} autoCapitalize="none"
+                keyboardType={signIn ? 'default' : 'email-address'} autoCorrect={false} autoComplete={signIn ? 'username' : 'email'}
+                accessibilityLabel={signIn ? 'Email or username' : 'Email address'} placeholder={signIn ? 'Email or username' : 'Email address'}
+                placeholderTextColor={colors.muted} style={styles.input} maxLength={254}
+                returnKeyType={wantsPassword ? 'next' : 'send'}
+                onSubmitEditing={() => wantsPassword ? passwordField.current?.focus() : void submit()} />
+            ) : null}
+            {address && !validName && !reset ? <Body style={styles.message}>
+              {signIn ? 'Enter a complete email or your original username.' : 'Enter a valid email address.'}
+            </Body> : null}
+            {wantsPassword ? (
+              <TextInput ref={passwordField} value={password} onChangeText={setPassword} editable={!sending}
+                autoCapitalize="none" autoCorrect={false} secureTextEntry maxLength={128}
+                autoComplete={signIn ? 'password' : 'new-password'} accessibilityLabel={signIn ? 'Password' : 'New password'}
+                placeholder={signIn ? 'Password' : 'Password (8 or more characters)'} placeholderTextColor={colors.muted}
+                style={styles.input} returnKeyType="done" onSubmitEditing={() => void submit()} />
+            ) : null}
+            {message || auth.authError ? <Body accessibilityRole="alert" style={styles.message}>{message || auth.authError}</Body> : null}
+            <Pressable accessibilityRole="button" onPress={() => void submit()} disabled={sending || !ready}
+              style={[styles.button, (!ready || sending) && styles.buttonDisabled]}>
+              {sending ? <ActivityIndicator accessibilityLabel="Please wait" color={colors.paper} /> : <Body style={styles.buttonText}>{actions[mode]}</Body>}
+            </Pressable>
+            {signIn ? (
+              <Pressable accessibilityRole="button" style={styles.link} disabled={sending} onPress={() => change('forgot')}>
+                <Body style={styles.linkText}>Forgot your password?</Body>
               </Pressable>
-            </View>
-
-            <TextInput
-              value={username}
-              onChangeText={setUsername}
-              autoCapitalize="none"
-              autoCorrect={false}
-              textContentType="username"
-              autoComplete="username"
-              placeholder="username"
-              placeholderTextColor={colors.muted}
-              style={styles.input}
-              returnKeyType="next"
-            />
-            <TextInput
-              value={password}
-              onChangeText={setPassword}
-              autoCapitalize="none"
-              autoCorrect={false}
-              secureTextEntry
-              textContentType={isSignUp ? 'newPassword' : 'password'}
-              autoComplete={isSignUp ? 'new-password' : 'password'}
-              placeholder="password"
-              placeholderTextColor={colors.muted}
-              style={styles.input}
-              onSubmitEditing={submit}
-            />
-
-            <Pressable onPress={submit} disabled={sending || !canSubmit} style={[styles.button, (!canSubmit || sending) && styles.buttonDisabled]}>
-              {sending ? <ActivityIndicator size="small" color="#FBF6EA" /> : <Body style={styles.buttonText}>{isSignUp ? 'Create account' : 'Sign in'}</Body>}
-            </Pressable>
-
-            <View style={styles.dividerRow}>
-              <View style={styles.divider} />
-              <Body style={styles.dividerText}>or</Body>
-              <View style={styles.divider} />
-            </View>
-
-            <Pressable onPress={continueWithGoogle} disabled={sending || !googleReady} style={[styles.googleButton, (sending || !googleReady) && styles.buttonDisabled]}>
-              <Body style={styles.googleText}>{googleReady ? 'Continue with Google' : 'Google sign-in not enabled'}</Body>
-            </Pressable>
+            ) : !signUp ? (
+              <Pressable accessibilityRole="button" style={styles.link} disabled={sending}
+                onPress={() => reset ? void submit('cancel') : change('sign-in')}>
+                <Body style={styles.linkText}>{reset ? 'Cancel and sign out' : 'Back to sign in'}</Body>
+              </Pressable>
+            ) : null}
+            {mode === 'confirm' ? (
+              <Pressable accessibilityRole="button" style={styles.link} disabled={sending} onPress={() => change('sign-up')}>
+                <Body style={styles.linkText}>Use a different email</Body>
+              </Pressable>
+            ) : null}
+            {(signIn || signUp) && status?.googleEnabled ? (
+              <Pressable accessibilityRole="button" onPress={() => void submit('google')} disabled={sending} style={styles.googleButton}>
+                <Body style={styles.googleText}>Continue with Google</Body>
+              </Pressable>
+            ) : null}
           </>
         )}
-
-        {message || authError ? <Body accessibilityRole="alert" style={styles.message}>{message || authError}</Body> : null}
-      </View>
+      </ScrollView>
     </KeyboardAvoidingView>
   );
 }
 
 const styles = StyleSheet.create({
-  root: { flex: 1, backgroundColor: colors.paper, justifyContent: 'center', padding: 24 },
-  content: { gap: 16 },
+  root: { flex: 1, backgroundColor: colors.paper },
+  content: { gap: 14, padding: 24, paddingVertical: 56, flexGrow: 1, justifyContent: 'center', width: '100%', maxWidth: 460, alignSelf: 'center' },
+  link: { minHeight: 44, alignItems: 'center', justifyContent: 'center' },
+  linkText: { fontSize: 14, color: colors.terracotta, fontFamily: fonts.bodySemibold },
   title: { fontSize: 36, lineHeight: 44, color: colors.ink },
   copy: { fontSize: 14, lineHeight: 21, color: colors.ink2, maxWidth: 330 },
   modeSwitch: {
@@ -174,7 +232,7 @@ const styles = StyleSheet.create({
     backgroundColor: 'rgba(42,37,32,0.06)',
     gap: 4,
   },
-  modeButton: { flex: 1, height: 40, borderRadius: 11, alignItems: 'center', justifyContent: 'center' },
+  modeButton: { flex: 1, minHeight: 44, borderRadius: 11, alignItems: 'center', justifyContent: 'center' },
   modeButtonActive: { backgroundColor: colors.card },
   modeText: { fontSize: 13, color: colors.muted, fontFamily: fonts.bodyMedium },
   modeTextActive: { color: colors.ink },
@@ -192,9 +250,6 @@ const styles = StyleSheet.create({
   button: { height: 50, borderRadius: 14, backgroundColor: colors.terracotta, alignItems: 'center', justifyContent: 'center' },
   buttonDisabled: { opacity: 0.55 },
   buttonText: { color: '#FBF6EA', fontFamily: fonts.bodySemibold, fontSize: 14 },
-  dividerRow: { flexDirection: 'row', alignItems: 'center', gap: 10 },
-  divider: { flex: 1, height: 1, backgroundColor: colors.hairline },
-  dividerText: { fontSize: 11, color: colors.muted, textTransform: 'uppercase', letterSpacing: 1 },
   googleButton: {
     height: 50,
     borderRadius: 14,

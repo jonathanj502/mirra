@@ -4,6 +4,7 @@ import React from 'react';
 import { View, Pressable, StyleSheet, Platform } from 'react-native';
 import { BlurView } from 'expo-blur';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import { useRecordAudio } from '@/hooks/useRecordAudio';
 import { Body } from './Typography';
 import { Icon } from './Icon';
 import { colors, fonts, floatShadow } from '@/theme/tokens';
@@ -27,6 +28,8 @@ export function FloatingTabBar({
   onPress: (id: TabId) => void;
 }) {
   const insets = useSafeAreaInsets();
+  const { isRecording, isRecordingPaused, hasUnsavedRecording } = useRecordAudio();
+  const recordLabel = isRecordingPaused ? 'Paused' : isRecording ? 'Recording' : hasUnsavedRecording ? 'Save again' : 'Record';
   const bottom = Platform.OS === 'ios' ? Math.max(insets.bottom, 16) : 18;
 
   return (
@@ -35,12 +38,13 @@ export function FloatingTabBar({
         <View style={styles.inner}>
           {TABS.map((t) => {
             const isActive = t.id === active;
-            const tint = isActive ? colors.terracotta : INACTIVE;
+            const label = t.id === 'home' ? recordLabel : t.label;
+            const tint = t.id === 'home' && isRecording ? colors.coral : isActive ? colors.terracotta : INACTIVE;
             return (
               <Pressable
                 key={t.id}
                 accessibilityRole="tab"
-                accessibilityLabel={t.label}
+                accessibilityLabel={label}
                 aria-selected={isActive}
                 onPress={() => onPress(t.id)}
                 style={styles.tab}
@@ -53,7 +57,7 @@ export function FloatingTabBar({
                     { color: tint, fontFamily: isActive ? fonts.bodySemibold : fonts.bodyMedium },
                   ]}
                 >
-                  {t.label}
+                  {label}
                 </Body>
               </Pressable>
             );

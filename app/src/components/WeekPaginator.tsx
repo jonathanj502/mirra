@@ -43,7 +43,7 @@ export function WeekPaginator({ weeks, idx, onChange }: { weeks: { label: string
     const center = e.nativeEvent.contentOffset.x + containerW / 2;
     let best = idx, bestD = Infinity;
     layouts.current.forEach((l, i) => {
-      if (!l) return;
+      if (!l || i >= count) return;
       const c = l.x + l.w / 2;
       const d = Math.abs(c - center);
       if (d < bestD) { bestD = d; best = i; }
