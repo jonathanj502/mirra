@@ -6,7 +6,7 @@ import { Screen } from '@/components/Screen';
 import { Body, Serif, Eyebrow } from '@/components/Typography';
 import { Icon } from '@/components/Icon';
 import { WeekPaginator } from '@/components/WeekPaginator';
-import { colors } from '@/theme/tokens';
+import { colors, fonts } from '@/theme/tokens';
 import { ConvListItem, groupConversations, toConvListItem } from '@/models/week';
 import { useProgressSummary } from '@/hooks/useProgressSummary';
 
@@ -19,7 +19,7 @@ function ConvRow({ item, isLast, onPress }: { item: ConvListItem; isLast: boolea
         <Body style={styles.meta}>
           {item.when} · {item.duration}
         </Body>
-        <Serif style={styles.note}>{item.note}</Serif>
+        {!!item.note && <Body style={styles.note}>{item.note}</Body>}
       </View>
       <Icon.chevron color="rgba(42,37,32,0.35)" />
     </Pressable>
@@ -47,25 +47,18 @@ export function InsightsIndexScreen() {
 
   return (
     <Screen topOffset={50} error={error} onRefresh={refresh} refreshing={loading}>
-      <View style={{ paddingTop: 4 }}>
-        <WeekPaginator weeks={weekTabs} idx={Math.min(weekIdx, weekTabs.length - 1)} onChange={setWeekIdx} />
-      </View>
-
       <View style={styles.titleBlock}>
-        <Eyebrow>Conversations</Eyebrow>
-        <Serif style={styles.bigTitle}>
-          {error ? 'Conversations unavailable' : `${convs.length} ${convs.length === 1 ? 'conversation' : 'conversations'},`}{'\n'}
-          {error ? 'Please try again.' : selectedWeek && selectedWeek.totalMinutes > 0 && selectedWeek.totalMinutes < 1
-            ? 'Under a minute total.' : `${hours > 0 ? `${hours}h ` : ''}${mins} min total.`}
-        </Serif>
-        <Body style={styles.intro}>
-          {loading
-            ? 'Loading...'
-            : error ? '' : selectedWeek?.conversationCount
-              ? 'Tap a conversation to see its patterns.'
-              : 'Record a conversation to get started.'}
-        </Body>
+        <Serif accessibilityRole="header" style={styles.bigTitle}>Insights</Serif>
+        <Pressable accessibilityRole="button" onPress={() => router.push('/search')} style={styles.search}>
+          <Icon.search color={colors.sage} /><Body style={styles.searchLabel}>Search all conversations</Body>
+        </Pressable>
       </View>
+      {weeks.length > 0 && <WeekPaginator weeks={weekTabs} idx={weekIdx} onChange={setWeekIdx} />}
+      <Body style={styles.intro} accessibilityLiveRegion="polite">
+        {loading ? 'Loading conversations…' : error ? '' : !convs.length ? 'No conversations this week'
+          : convs.length + (convs.length === 1 ? ' conversation' : ' conversations') + ' · ' +
+            (selectedWeek && selectedWeek.totalMinutes < 1 ? 'Under a minute' : (hours ? hours + ' hr ' : '') + mins + ' min')}
+      </Body>
 
       <View style={styles.list}>
         {grouped.map((group, gi) => (
@@ -88,7 +81,13 @@ export function InsightsIndexScreen() {
         ))}
 
         {!loading && !error && convs.length === 0 && (
-          <Serif style={styles.empty}>No conversations yet this week.</Serif>
+          <View style={styles.empty}>
+            <Serif style={styles.title}>Start with one conversation.</Serif>
+            <Body style={styles.note}>A saved debrief gives you one idea to practice next time.</Body>
+            <Pressable accessibilityRole="button" onPress={() => router.navigate('/')} style={styles.emptyLink}>
+              <Body style={styles.searchLabel}>Go to Record</Body>
+            </Pressable>
+          </View>
         )}
       </View>
       <View style={{ height: 12 }} />
@@ -97,17 +96,20 @@ export function InsightsIndexScreen() {
 }
 
 const styles = StyleSheet.create({
-  titleBlock: { paddingHorizontal: 22, paddingTop: 20 },
-  bigTitle: { fontSize: 30, lineHeight: 38, color: colors.ink, marginTop: 8 },
-  intro: { fontSize: 13, color: colors.ink2, marginTop: 12, lineHeight: 20, maxWidth: 320 },
-  list: { paddingHorizontal: 24, paddingTop: 18 },
-  groupHead: { flexDirection: 'row', alignItems: 'baseline', justifyContent: 'space-between', borderBottomWidth: 1, borderBottomColor: colors.hairline2, paddingBottom: 4, marginBottom: 2 },
-  groupCount: { fontSize: 10.5, color: colors.muted },
-  row: { flexDirection: 'row', alignItems: 'center', gap: 12, paddingVertical: 14 },
-  rowBorder: { borderBottomWidth: 1, borderBottomColor: colors.hairline2 },
-  dot: { width: 8, height: 8, borderRadius: 4 },
-  title: { fontSize: 22, lineHeight: 30, color: colors.ink },
-  meta: { fontSize: 11.5, color: colors.muted, marginTop: 4, letterSpacing: 0.2 },
-  note: { fontSize: 18, lineHeight: 26, color: colors.ink2, marginTop: 6 },
-  empty: { textAlign: 'center', paddingVertical: 40, color: colors.ink2, fontSize: 18, lineHeight: 26 },
+  titleBlock: { paddingHorizontal: 20, paddingVertical: 14, gap: 16 },
+  bigTitle: { fontSize: 39, lineHeight: 46 },
+  search: { minHeight: 52, backgroundColor: colors.mist, alignItems: 'center', paddingHorizontal: 16, borderRadius: 16, gap: 12, flexDirection: 'row' },
+  searchLabel: { fontSize: 15, fontFamily: fonts.bodyMedium, color: colors.grove, flexShrink: 1 },
+  intro: { fontSize: 14, color: colors.muted, lineHeight: 21, marginHorizontal: 21, marginTop: 8 },
+  list: { paddingHorizontal: 20, paddingTop: 20 },
+  groupHead: { flexDirection: 'row', alignItems: 'baseline', justifyContent: 'space-between', marginBottom: 10 },
+  groupCount: { fontSize: 12, color: colors.muted },
+  row: { flexDirection: 'row', alignItems: 'center', gap: 12, paddingVertical: 17, paddingHorizontal: 15, borderRadius: 18, backgroundColor: colors.card },
+  rowBorder: { marginBottom: 8 },
+  dot: { width: 7, height: 7, borderRadius: 4 },
+  title: { fontSize: 27, lineHeight: 32 },
+  meta: { fontSize: 13, lineHeight: 20, color: colors.muted, marginTop: 4 },
+  note: { fontSize: 15, lineHeight: 22, color: colors.ink2, marginTop: 10 },
+  empty: { padding: 18, backgroundColor: colors.card, borderRadius: 20 },
+  emptyLink: { minHeight: 46, justifyContent: 'center', marginTop: 10 },
 });

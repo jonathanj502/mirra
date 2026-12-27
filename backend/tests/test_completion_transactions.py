@@ -154,3 +154,49 @@ def test_cancellation_racing_completion_cannot_resurrect_recording(pg):
     with pytest.raises(HTTPException) as exc:
         usage.complete_recording(pg, OWNER, key, PAYLOAD)
     assert exc.value.status_code == 410 and pg.count() == before
+
+
+def test_search_is_literal_private_and_resumes_past_tied_pages(pg):
+    pg.sql(f"""
+        insert into public.debriefs (id, user_id, created_at, session_id, observation, pattern_to_reduce,
+                                     thing_to_try_next, stats, transcript)
+        select md5(i::text)::uuid, '{OWNER}', '2026-01-01', i::text, 'Have Coffee', 'Talk less',
+               'Ask about school', '{{"metadata":{{"title":"Brunch"}}}}',
+               case when i=1 then repeat('First line. ', 600) || '100%_X [42] C++' end
+        from generate_series(1, 35) i;
+        insert into public.debriefs (user_id, session_id, observation, pattern_to_reduce,
+                                     thing_to_try_next, stats, transcript)
+        values ('{OTHER}', 'other', 'Private', '', '', '{{}}', 'family secret');
+    """)
+    def search(terms, source="all", cursor="null,null", since="null", role="service_role"):
+        return json.loads(pg.sql(f"""select coalesce(json_agg(s),'[]') from public.search_conversations(
+            '{OWNER}', array[{terms}], '{source}', {since}, {cursor}) s;""", role=role))
+
+    for role in ("anon", "authenticated"):
+        with pytest.raises(APIError):
+            search("'Coffee'", role=role)
+    assert not search("'secret'")
+    pg.sql(f"""update public.debriefs set stats='{{"metadata":{{"title":"Recorded conversation"}}}}'
+               where user_id='{OWNER}' and session_id='1';""")
+    assert not search("'recorded'")
+    assert not search("'coffee'", "transcript")
+    assert not search("'100%_X'", "debrief")
+    assert not search("'coffee'", since="'2026-04-01'")
+    assert not search("'100%_Y'")
+    assert not search("'coffee','missing'")
+    assert search("'talk','less'")[0]["source"] == "pattern"
+    assert search("'SCHOOL'")[0]["source"] == "next"
+    assert search("'brunch'")[0]["source"] == "title"
+    first = search("'school','coffee'")
+    assert len(first) == 21
+    anchor = first[19]
+    rest = search("'COFFEE'", cursor=f"'{anchor['created_at']}', '{anchor['id']}'")
+    assert len(rest) == 15
+    assert len({x["id"] for x in first[:20] + rest}) == 35
+    hit, = search("'100%_X','[42]','C++'")
+    assert hit["source"] == "transcript" and hit["passage"] == 7200
+    start = hit["match_start"]
+    assert hit["excerpt"][start:start + hit["match_length"]] == "100%_X [42] C++"
+    assert len(hit["excerpt"]) < 200 and "transcript" not in hit
+    pg.sql(f"select public.delete_debrief_permanently('{OWNER}', '{hit['id']}');")
+    assert not search("'C++'")

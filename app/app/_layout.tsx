@@ -75,6 +75,7 @@ function AuthenticatedStack() {
     >
       <Stack.Screen name="(tabs)" />
       <Stack.Screen name="conversation" />
+      <Stack.Screen name="search" />
       <Stack.Screen name="reflect" />
     </Stack>
   );

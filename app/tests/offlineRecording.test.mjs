@@ -761,3 +761,90 @@ test('unchanged analysis polls slow down and new progress resets the delay', asy
   assert.equal(result.debrief.id, 'done');
   assert.deepEqual(delays, [5000, 10000, 20000, 30000, 30000, 5000]);
 });
+
+
+test('search only runs for focused requests, ignores stale replies and stays asleep after a lock', async () => {
+  const state = hooks();
+  let query = '';
+  let user = 'owner';
+  let accessToken = 'original';
+  let visibility;
+  let serial = 0;
+  const timers = new Map();
+  const calls = [];
+  const react = {
+    ...state.react,
+    useCallback(fn, deps) {
+      const saved = state.react.useRef(null);
+      if (!saved.current || deps.some((v, i) => v !== saved.current.deps[i])) saved.current = { fn, deps };
+      return saved.current.fn;
+    },
+  };
+  const runTimer = ms => {
+    const entry = [...timers].find(([, item]) => item.ms === ms);
+    assert.ok(entry, 'Expected a single pending timer for ' + ms);
+    timers.delete(entry[0]);
+    entry[1].fn();
+  };
+  const { useMemorySearch } = load('hooks/useMemorySearch.ts', {
+    react, 'expo-router': { useFocusEffect: fn => react.useEffect(fn, [fn]) },
+    'react-native': { AppState: { currentState: 'active', addEventListener(_, fn) {
+      visibility = fn;
+      return { remove() { visibility = undefined; } };
+    } } },
+    '@/auth/AuthContext': { useAuth: () => ({ user: { id: user }, accessToken }) },
+    '@/api/http': http,
+    '@/api/search': { searchConversations: (token, text, source, days, cursor, signal) =>
+      new Promise(resolve => calls.push({ token, text, cursor, signal, resolve })) },
+  }, {
+    setTimeout(fn, ms) { timers.set(++serial, { fn, ms }); return serial; },
+    clearTimeout(id) { timers.delete(id); },
+  });
+  const render = () => state.render(() => useMemorySearch(query, 'all', null));
+  render();
+  assert.equal(timers.size, 0);
+  query = 'fi'; render();
+  query = 'first'; render();
+  assert.equal(timers.size, 1);
+  runTimer(400);
+  query = 'second'; render();
+  assert.ok(calls[0].signal.aborted);
+  runTimer(400);
+  calls[0].resolve({ items: [{ id: 'stale' }], next: null });
+  calls[1].resolve({ items: [{ id: 'second' }], next: { id: 'cursor' } });
+  await until(() => render().items.length);
+  accessToken = 'rotated';
+  assert.deepEqual(render().items, [{ id: 'second' }]);
+  assert.equal(timers.size, 0);
+  render().more();
+  assert.equal(calls[2].token, 'rotated');
+  assert.equal(calls[2].cursor.id, 'cursor');
+  visibility('inactive');
+  assert.equal(render().obscured, true);
+  visibility('background');
+  assert.ok(calls[2].signal.aborted);
+  assert.equal(timers.size, 0);
+  visibility('active');
+  assert.equal(render().paused, true);
+  assert.equal(timers.size, 0);
+  render().submit();
+  assert.equal(calls.length, 4);
+  user = 'other';
+  accessToken = 'other-account';
+  assert.deepEqual(render().items, []);
+  assert.ok(calls[3].signal.aborted);
+  calls[3].resolve({ items: [{ id: 'other person’s private text' }], next: null });
+  await Promise.resolve();
+  assert.deepEqual(render().items, []);
+  query = ''; render();
+  assert.equal(timers.size, 0);
+  query = 'fresh'; render();
+  runTimer(400);
+  runTimer(15000);
+  assert.match(render().error, /too long/);
+  render().submit();
+  state.unmount();
+  assert.ok(calls.at(-1).signal.aborted);
+  assert.equal(timers.size, 0);
+  assert.equal(visibility, undefined);
+});

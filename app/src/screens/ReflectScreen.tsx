@@ -71,22 +71,25 @@ export function ReflectScreen() {
   const [failedMessage, setFailedMessage] = useState<string | null>(null);
   const [messages, setMessages] = useState<ChatMessage[]>(SEED_MESSAGES);
   const [input, setInput] = useState('');
+  const token = useRef(accessToken);
+  token.current = accessToken;
+  const signedIn = !!accessToken;
   const [subject, setSubject] = useState('recent conversation');
   const [thinking, setThinking] = useState(false);
   const scrollerRef = useRef<ScrollView>(null);
 
   useEffect(() => {
-    scrollerRef.current?.scrollToEnd({ animated: true });
+    if (messages.length > SEED_MESSAGES.length || thinking) scrollerRef.current?.scrollToEnd({ animated: true });
   }, [messages, thinking]);
 
   useEffect(() => {
     let mounted = true;
-    if (!id || !accessToken) {
+    if (!id || !token.current) {
       setSubject('recent conversation');
       return;
     }
 
-    fetchDebrief(accessToken, id)
+    fetchDebrief(token.current, id, false)
       .then((debrief) => {
         if (mounted) setSubject(titleForDebrief(debrief));
       })
@@ -97,7 +100,7 @@ export function ReflectScreen() {
     return () => {
       mounted = false;
     };
-  }, [accessToken, id]);
+  }, [signedIn, user?.id, id]);
 
   const send = async (text?: string) => {
     const msg = (text ?? input).trim();
@@ -190,7 +193,8 @@ export function ReflectScreen() {
         </Body> : null}
         <Body style={{ color: colors.muted, fontSize: 12, marginVertical: 12 }}>AI coaching can be wrong. It is not medical or mental-health advice. Chats stay in this session.</Body>
         {error ? <Body accessibilityRole="alert" style={{ color: colors.coral, marginBottom: 12 }}>{error}</Body> : null}
-        {messages.map((m, i) => <ChatBubble key={i} from={m.from} text={m.text} />)}
+        {messages.map((m, i) => <ChatBubble key={i} from={m.from} text={weekKey && i === 0 && m === SEED_MESSAGES[0]
+          ? 'Pick one habit to explore this week. We can look at speaking time, questions or how often you took a turn.' : m.text} />)}
         {failedMessage && !thinking ? (
           <View>
             <ChatBubble from="you" text={failedMessage} />
@@ -206,18 +210,19 @@ export function ReflectScreen() {
           </View>
         ) : null}
         {thinking && <TypingIndicator />}
+        {!thinking && !failedMessage && messages.length === SEED_MESSAGES.length && !input && (
+          <View style={styles.startersWrap}>
+            <Eyebrow>Start a reflection</Eyebrow>
+            {(weekKey ? WEEK_PROMPTS : STARTER_PROMPTS).map(prompt => (
+              <Pressable accessibilityRole="button" key={prompt} onPress={() => send(prompt)}
+                style={({ pressed }) => [styles.starter, pressed && { opacity: 0.7 }]}>
+                <Body style={styles.starterText}>{prompt}</Body>
+                <Icon.chevron color={colors.sage} />
+              </Pressable>
+            ))}
+          </View>
+        )}
       </ScrollView>
-
-      {/* Starter prompts */}
-      {messages.length <= 3 && !thinking && !failedMessage && (
-        <ScrollView keyboardShouldPersistTaps="handled" horizontal showsHorizontalScrollIndicator={false} style={styles.startersWrap} contentContainerStyle={{ gap: 8, paddingHorizontal: 14 }}>
-          {(weekKey ? WEEK_PROMPTS : STARTER_PROMPTS).map((p, i) => (
-            <Pressable accessibilityRole="button" key={i} onPress={() => send(p)} style={styles.starter}>
-              <Body style={styles.starterText}>{p}</Body>
-            </Pressable>
-          ))}
-        </ScrollView>
-      )}
 
       {/* Input bar */}
       <View style={[styles.inputBar, { paddingBottom: bottomPad }]}>
@@ -228,7 +233,7 @@ export function ReflectScreen() {
             value={input}
             onChangeText={setInput}
             onSubmitEditing={() => send()}
-            placeholder="Ask anything…"
+            placeholder={weekKey ? 'Ask about this week…' : 'Ask about this conversation…'}
             placeholderTextColor={colors.muted}
             style={styles.input}
             returnKeyType="send"
@@ -249,21 +254,21 @@ const styles = StyleSheet.create({
   failedAction: { minHeight: 44, justifyContent: 'center', paddingHorizontal: 8 },
   root: { flex: 1, backgroundColor: colors.paper },
   header: { paddingHorizontal: 18, paddingBottom: 6, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' },
-  headerName: { fontSize: 18, lineHeight: 18, color: colors.ink },
+  headerName: { fontSize: 26, lineHeight: 30, color: colors.ink },
   messages: { padding: 16, paddingTop: 14 },
   bubbleRow: { flexDirection: 'row', marginBottom: 10 },
-  bubbleYou: { maxWidth: '78%', backgroundColor: colors.terracotta, paddingVertical: 11, paddingHorizontal: 14, borderRadius: 18, borderBottomRightRadius: 4 },
-  bubbleAi: { maxWidth: '78%', backgroundColor: colors.card, paddingVertical: 11, paddingHorizontal: 14, borderRadius: 18, borderBottomLeftRadius: 4, ...{ shadowColor: '#2A2520', shadowOffset: { width: 0, height: 1 }, shadowOpacity: 0.04, shadowRadius: 2, elevation: 1 } },
-  bubbleText: { fontSize: 14, lineHeight: 21 },
+  bubbleYou: { maxWidth: '88%', backgroundColor: colors.grove, paddingVertical: 11, paddingHorizontal: 14, borderRadius: 18, borderBottomRightRadius: 4 },
+  bubbleAi: { maxWidth: '88%', backgroundColor: colors.card, paddingVertical: 11, paddingHorizontal: 14, borderRadius: 18, borderBottomLeftRadius: 4, ...{ shadowColor: '#2A2520', shadowOffset: { width: 0, height: 1 }, shadowOpacity: 0.04, shadowRadius: 2, elevation: 1 } },
+  bubbleText: { fontSize: 16, lineHeight: 24 },
   typingBubble: { backgroundColor: colors.card, paddingVertical: 14, paddingHorizontal: 16, borderRadius: 18, borderBottomLeftRadius: 4, flexDirection: 'row', gap: 4, alignItems: 'center' },
   contextPill: { flexDirection: 'row', alignItems: 'center', gap: 10, paddingVertical: 10, paddingHorizontal: 14, backgroundColor: 'rgba(208,136,102,0.10)', borderRadius: 14, marginBottom: 14 },
   contextLabel: { fontSize: 10, color: colors.muted, letterSpacing: 1, textTransform: 'uppercase' },
-  contextSubject: { fontSize: 15, color: colors.ink, marginTop: 2, lineHeight: 17 },
-  startersWrap: { flexGrow: 0, paddingBottom: 8 },
-  starter: { borderWidth: 1, borderColor: colors.hairline, backgroundColor: colors.card, paddingVertical: 8, paddingHorizontal: 12, borderRadius: 999 },
-  starterText: { fontSize: 12, color: colors.ink2 },
+  contextSubject: { fontSize: 22, color: colors.ink, marginTop: 3, lineHeight: 27 },
+  startersWrap: { gap: 8, paddingVertical: 16 },
+  starter: { minHeight: 50, flexDirection: 'row', alignItems: 'center', gap: 10, backgroundColor: colors.mist, paddingVertical: 12, paddingHorizontal: 16, borderRadius: 16 },
+  starterText: { flex: 1, fontSize: 15, lineHeight: 22, color: colors.grove },
   inputBar: { paddingHorizontal: 14, paddingTop: 10 },
   inputWrap: { flexDirection: 'row', alignItems: 'center', backgroundColor: colors.card, borderRadius: 22, paddingLeft: 16, paddingRight: 6, ...{ shadowColor: '#2A2520', shadowOffset: { width: 0, height: 1 }, shadowOpacity: 0.04, shadowRadius: 2, elevation: 1 } },
-  input: { flex: 1, fontFamily: fonts.body, fontSize: 14, paddingVertical: 12, color: colors.ink },
-  sendBtn: { width: 34, height: 34, borderRadius: 17, alignItems: 'center', justifyContent: 'center' },
+  input: { flex: 1, minWidth: 0, fontFamily: fonts.body, fontSize: 16, paddingVertical: 16, color: colors.ink },
+  sendBtn: { width: 44, height: 44, borderRadius: 22, alignItems: 'center', justifyContent: 'center' },
 });

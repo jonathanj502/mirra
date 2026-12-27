@@ -8,7 +8,7 @@ import { tmpdir } from 'node:os';
 import { resolve, sep } from 'node:path';
 import { chromium } from 'playwright-core';
 
-const root = resolve('.expo/browser-check');
+const root = resolve('.expo/browser-flows');
 const base = 'http://localhost:8081';
 const auth = 'https://auth.example.invalid';
 const backend = 'https://api.example.invalid';
@@ -74,6 +74,11 @@ try {
   let discardId;
   let challenge;
   const exchanged = [];
+  const searches = [];
+  const remembered = 'C++ 100%_';
+  const passagePrefix = 'Speaker A: 🌄 Hello.\n'.repeat(320);
+  const oldId = '00000000-0000-4000-8000-000000000078';
+  let failSearch = true;
   let confirmDeletion;
   const serverAck = new Promise(resolve => { confirmDeletion = resolve; });
 
@@ -141,6 +146,19 @@ try {
         if (data.conversation_id || data.messages.length) errors.push('Leaked conversation into weekly coaching');
         return json({ reply: 'Weekly fixture reply', used_model: true });
       }
+      if (pathname === '/debriefs/search') {
+        const body = request.postDataJSON();
+        if (request.method() !== 'POST' || searchParams.size || 'user_id' in body) errors.push('Search privacy regression');
+        searches.push(body);
+        if (failSearch) { failSearch = false; return route.abort(); }
+        if (body.query !== remembered || body.source === 'debrief' || body.days === 7) return json({ items: [], next: null });
+        const item = { created_at: debrief.created_at, title: 'An earlier call', source: 'transcript',
+          excerpt: 'Remember C++ 100%_ on Friday', match_start: 9, match_length: remembered.length, passage: Array.from(passagePrefix).length };
+        return json(body.before ? { items: [{ ...item, id: oldId }], next: null }
+          : { items: [{ ...item, id: debrief.id, title: 'A newer call' }], next: { at: debrief.created_at, id: debrief.id } });
+      }
+      if (pathname === '/debriefs/' + oldId) return json({ ...debrief, id: oldId, stats: { ...debrief.stats, metadata: { title: 'An earlier call' } },
+        transcript: passagePrefix + remembered + ' on Friday. Bring examples.' });
       if (pathname === '/debriefs/' + debrief.id) return json({ ...debrief, transcript: 'Speaker A: Hello.\n'.repeat(350) });
       if (pathname === '/debriefs') {
         if (searchParams.get('include_transcript') !== 'false') errors.push('Unexpected transcript in history request');
@@ -176,7 +194,7 @@ try {
 
   const button = name => page.getByRole('button', { name, exact: true });
   const click = name => button(name).click();
-  const waitText = text => page.getByText(text).first().waitFor();
+  const waitText = text => page.getByText(text).filter({ visible: true }).first().waitFor();
   const waitDelete = () => page.waitForRequest(request => request.method() === 'DELETE');
   await page.goto(base);
   await click('Sign up');
@@ -201,7 +219,10 @@ try {
   await click('Start recording');
   await button('Stop recording').waitFor();
   assert.ok(await page.evaluate(() => window.micRequests > 0));
-  await waitText(/0:0[1-9] · tap to stop/i); // Verify the mounted foreground clock and a nonempty sample.
+  await waitText(/^0:0[1-9]$/); // Verify the mounted foreground clock and a nonempty sample.
+  await page.getByRole('tab', { name: 'Insights' }).click();
+  await click('Return to recorder');
+  await button('Stop recording').waitFor();
   await page.getByRole('tab', { name: 'Insights' }).click();
   const uploadFailed = page.waitForRequest(request => request.url() === backend + '/recordings');
   await click('Stop and save');
@@ -218,6 +239,35 @@ try {
   await click('Read saved transcript');
   await click('Next');
   await waitText('2 / 3');
+
+  await click('Go back');
+  await click('Search conversations');
+  const memory = page.getByLabel('Search saved conversations');
+  await memory.fill(remembered);
+  await click('Retry search');
+  await waitText('A newer call');
+  await click('Debriefs');
+  await waitText('No matching conversations');
+  await click('Transcripts');
+  await waitText('A newer call');
+  await click('Filter by date saved, Any time');
+  await click('7 days');
+  await waitText('No matching conversations');
+  await click('Reset filters');
+  await click('Show older matches');
+  await page.getByText('An earlier call', { exact: true }).click();
+  await waitText('Matching passage');
+  await waitText(/Bring examples/);
+  assert.equal(searches.at(-1).before.id, debrief.id);
+  assert.equal(new URL(page.url()).searchParams.get('id'), oldId);
+  assert.equal(decodeURIComponent(page.url()).includes(remembered), false);
+  await click('Read in context');
+  await waitText('3 / 3');
+  await click('Go back');
+  await click('Clear search');
+  await waitText('What do you remember?');
+  assert.equal(await memory.inputValue(), '');
+  assert.equal(await page.evaluate(term => JSON.stringify(localStorage).includes(term), remembered), false);
 
   // Start signed out in this disposable context.
   await page.evaluate(() => localStorage.clear());
@@ -237,11 +287,21 @@ try {
   assert.deepEqual(exchanged, ['synthetic-code', 'reset-test']);
   assert.equal(savedPassword, 'changed-for-fixture');
 
+  // Navigating from a deep search result into another tab may keep an
+  // earlier Home mounted. It must not subscribe to the active timer.
+  await click('Search conversations');
+  await memory.fill(remembered);
+  await page.getByText('A newer call', { exact: true }).click();
+  await page.getByRole('tab', { name: 'Progress' }).click();
+  await page.getByRole('tab', { name: 'Record', exact: true }).click();
+  await button('Start recording').waitFor();
+  assert.equal(await page.getByText('Tap to record', { exact: true }).count(), 1, 'The original Home is reused');
   offline = true;
   const previous = bytes;
   await click('Start recording');
   await button('Stop recording').waitFor();
-  await page.waitForTimeout(1100);
+  await waitText(/^0:0[1-9]$/);
+  assert.equal(await page.getByText(/^0:0[1-9]$/).count(), 1, 'Only the focused screen renders a clock');
   const failedAgain = page.waitForRequest(request => request.url() === backend + '/recordings');
   await click('Stop recording');
   await failedAgain;
@@ -256,7 +316,7 @@ try {
   await button('Start recording').waitFor();
   await waitText(/Waiting for deletion/);
   confirmDeletion();
-  await page.getByText(/Waiting for deletion/).waitFor({ state: 'hidden' });
+  await page.getByText(/Waiting for deletion/).filter({ visible: true }).waitFor({ state: 'hidden' });
   assert.equal(bytes, previous);
 
   await page.getByRole('tab', { name: 'Progress' }).click();
@@ -270,7 +330,7 @@ try {
   await click('Clear chat');
   await page.getByText('Weekly fixture reply').waitFor({ state: 'hidden' });
   assert.deepEqual(errors, []);
-  console.log('PASS signup, recovery, disclosure, cross-tab recording, offline retry, debrief, transcript, discard and weekly coaching.');
+  console.log('PASS signup, recovery, disclosure, cross-tab recording, offline retry, debrief, transcript, discard, private search, matched passages and weekly coaching.');
 } finally {
   await browser.close();
 }

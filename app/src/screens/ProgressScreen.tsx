@@ -1,6 +1,6 @@
 // Progress · this week — weekly trends, swipeable weeks, what's working / nudges.
 import React, { useEffect, useMemo, useState } from 'react';
-import { View, StyleSheet, useWindowDimensions } from 'react-native';
+import { View, Pressable, StyleSheet, useWindowDimensions } from 'react-native';
 import { useRouter } from 'expo-router';
 import { Screen } from '@/components/Screen';
 import { Card, Pip } from '@/components/ui';
@@ -59,7 +59,7 @@ function totalMinutesLabel(minutes: number) {
   const rounded = Math.round(minutes);
   const hours = Math.floor(rounded / 60);
   const mins = rounded % 60;
-  return hours > 0 ? `${hours} hour${hours === 1 ? '' : 's'}, ${mins} minutes.` : `${mins} minutes.`;
+  return hours > 0 ? `${hours} hour${hours === 1 ? '' : 's'}, ${mins} minutes.` : `${mins} ${mins === 1 ? 'minute' : 'minutes'}.`;
 }
 
 function toWeek(summary: ProgressWeekSummary): Week {
@@ -139,31 +139,28 @@ export function ProgressScreen() {
   const visibleWins = backendWeek?.wins.length ? backendWeek.wins : [loading ? 'Loading...' : error || 'No saved observations this week.'];
   const visibleNudges = backendWeek?.nudges.length ? backendWeek.nudges : [loading ? 'Loading...' : error || 'No saved patterns this week.'];
 
-  const intro = loading
-    ? 'Loading...'
-    : error
-      ? 'Progress is unavailable right now.'
-      : w.convs > 0
-        ? `${w.convs} ${w.convs === 1 ? 'conversation' : 'conversations'} this week.`
-        : 'Record a conversation to see patterns.';
-
   const todayIdx = w.label === 'This week' ? (new Date().getUTCDay() + 6) % 7 : null;
   const hasConversations = w.convs > 0;
   const reflectSubject = w.label === 'This week' ? 'this week’s patterns' : 'the week of ' + w.short;
 
   return (
     <Screen topOffset={50} error={error} onRefresh={refresh} refreshing={loading}>
-      <View style={{ paddingTop: 4 }}>
-        <WeekPaginator weeks={weeks} idx={weekIdx} onChange={setWeekIdx} />
-      </View>
-
-      {/* Title + intro */}
+      <Serif accessibilityRole="header" style={styles.pageTitle}>Progress</Serif>
+      {usingBackendWeeks && <WeekPaginator weeks={weeks} idx={weekIdx} onChange={setWeekIdx} />}
+      {!hasConversations ? (
+        <View style={styles.titleBlock}>
+          <Serif style={styles.bigTitle}>{loading ? 'Loading your week…' : error ? 'Couldn’t load this week.' : 'Your week starts here.'}</Serif>
+          {!loading && !error && <>
+            <Body style={styles.intro}>Record a conversation to see how much you spoke, what you asked and what to practice.</Body>
+            <Pressable accessibilityRole="button" onPress={() => router.navigate('/')} style={{ minHeight: 48, justifyContent: 'center' }}>
+              <Body style={{ color: colors.terracotta, fontFamily: fonts.bodySemibold }}>Go to Record</Body>
+            </Pressable>
+          </>}
+        </View>
+      ) : <>
       <View style={styles.titleBlock}>
-        <Serif style={styles.bigTitle}>
-          {w.title[0]}{'\n'}
-          <SerifItalic style={styles.bigTitle}>{w.title[1]}</SerifItalic>
-        </Serif>
-        <Body style={styles.intro}>{intro}</Body>
+        <Serif style={styles.bigTitle}>{w.title[0]} <SerifItalic>{w.title[1]}</SerifItalic></Serif>
+        {backendWeek?.wins[0] && <Body style={styles.intro}>{backendWeek.wins[0]}</Body>}
         {backendWeek && hasConversations ? (
           <ReflectCTA subject={reflectSubject} onPress={() => router.push({
             pathname: '/reflect', params: { week: backendWeek.weekKey },
@@ -175,11 +172,11 @@ export function ProgressScreen() {
       <View style={styles.section}>
         <Card>
           <View style={styles.dailyHead}>
-            <View>
-              <Eyebrow>Minutes recorded each day</Eyebrow>
+            <View style={{ maxWidth: '100%', flexShrink: 1 }}>
+              <Eyebrow>Daily minutes</Eyebrow>
               <View style={styles.dailyAvgRow}>
-                <Serif style={styles.dailyAvg}>{avgMin}</Serif>
-                <Body style={styles.dailyAvgUnit}>min avg / active day</Body>
+                <Body style={styles.dailyAvg}>{avgMin}</Body>
+                <Body style={styles.dailyAvgUnit}>min per active day</Body>
               </View>
             </View>
             {totalDelta != null && (
@@ -191,7 +188,11 @@ export function ProgressScreen() {
               </View>
             )}
           </View>
+          <View accessible accessibilityLabel={w.daily.map((minutes, i) =>
+            ['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday', 'Sunday'][i] + ' ' +
+            (minutes > 0 && minutes < 1 ? 'under one' : Math.round(minutes)) + ' minutes').join(', ')}>
           <WeeklyBars data={w.daily} labels={DAY_LABELS} width={chartWidth} height={120} color={colors.terracotta} todayIdx={todayIdx} />
+          </View>
         </Card>
       </View>
 
@@ -236,7 +237,7 @@ export function ProgressScreen() {
         <ExpandableMetric
           key={`q-${weekIdx}`}
           eyebrow="Questions per conversation" delta={dQuestions}
-          value={w.questions} unit="avg" summary={hasConversations ? 'Question counts are rolling up.' : 'No questions detected yet.'} accent={colors.sage} chartKind="bar"
+          value={w.questions} unit="avg" summary={hasConversations ? w.questionsOpenClosed.asked.open + (w.questionsOpenClosed.asked.open === 1 ? ' open question' : ' open questions') + ' in total.' : 'No questions detected yet.'} accent={colors.sage} chartKind="bar"
           blurb="Questions are counted from each saved transcript and grouped by open vs closed wording."
         >
           <PairedBarChart asked={w.questionsDaily.asked} received={w.questionsDaily.received} labels={DAY_LABELS} width={chartWidth} height={130} askedColor={colors.sage} receivedColor={colors.lavender} />
@@ -305,12 +306,12 @@ export function ProgressScreen() {
 
       {/* Strengths + nudges */}
       <View style={styles.insightsBlock}>
-        <Card>
-          <Eyebrow>From your recent debriefs</Eyebrow>
+        {visibleWins.length > 1 && <Card>
+          <Eyebrow>More observations</Eyebrow>
           <View style={{ gap: 12, marginTop: 12 }}>
-            {visibleWins.map((line, i) => <InsightLine key={i} accent={colors.sage}>{line}</InsightLine>)}
+            {visibleWins.slice(1).map((line, i) => <InsightLine key={i} accent={colors.sage}>{line}</InsightLine>)}
           </View>
-        </Card>
+        </Card>}
         <Card>
           <Eyebrow>Patterns to consider</Eyebrow>
           <View style={{ gap: 12, marginTop: 12 }}>
@@ -319,7 +320,7 @@ export function ProgressScreen() {
           <SerifItalic style={styles.nudgeClose}>Keep the conversation and your goal in mind.</SerifItalic>
         </Card>
       </View>
-      <View style={{ height: 12 }} />
+      </>}
     </Screen>
   );
 }
@@ -334,20 +335,21 @@ function InsightLine({ accent, children }: { accent: string; children: React.Rea
 }
 
 const styles = StyleSheet.create({
+  pageTitle: { marginHorizontal: 21, marginTop: 14, marginBottom: 12, fontSize: 39, lineHeight: 46 },
   titleBlock: { paddingHorizontal: 22, paddingTop: 20 },
-  bigTitle: { fontSize: 30, lineHeight: 32, color: colors.ink },
-  intro: { fontSize: 13, color: colors.ink2, marginTop: 12, lineHeight: 20, maxWidth: 320 },
+  bigTitle: { fontSize: 30, lineHeight: 37, color: colors.ink },
+  intro: { fontSize: 15, color: colors.ink2, marginTop: 6, marginBottom: 6, lineHeight: 23 },
   section: { paddingHorizontal: 18, paddingTop: 18 },
-  dailyHead: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'flex-start', marginBottom: 12 },
-  dailyAvgRow: { flexDirection: 'row', alignItems: 'baseline', gap: 8, marginTop: 6 },
-  dailyAvg: { fontSize: 28, lineHeight: 28, color: colors.ink },
+  dailyHead: { flexDirection: 'row', flexWrap: 'wrap', gap: 8, justifyContent: 'space-between', alignItems: 'flex-start', marginBottom: 12 },
+  dailyAvgRow: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'baseline', gap: 8, marginTop: 6 },
+  dailyAvg: { fontSize: 24, fontFamily: fonts.bodyMedium, lineHeight: 30, color: colors.ink },
   dailyAvgUnit: { fontSize: 11, color: colors.muted, letterSpacing: 0.6, textTransform: 'uppercase' },
   dailyDelta: { fontSize: 13, fontFamily: fonts.bodySemibold },
   dailyDeltaSub: { fontSize: 10, color: colors.muted, letterSpacing: 0.3, marginTop: 2 },
   patterns: { paddingHorizontal: 18, paddingTop: 18 },
   patternsHead: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'baseline', marginBottom: 10 },
   tapHint: { fontSize: 10.5, color: colors.muted, letterSpacing: 0.6 },
-  rowCenter: { flexDirection: 'row', alignItems: 'center', gap: 18 },
+  rowCenter: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: 18 },
   pipNote: { fontSize: 11.5, color: colors.muted, marginTop: 3 },
   qFooter: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginTop: 10, flexWrap: 'wrap', gap: 8 },
   qAvg: { fontSize: 11, color: colors.muted },

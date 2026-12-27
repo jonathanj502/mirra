@@ -1,5 +1,6 @@
 import React from 'react';
 import { Pressable, StyleSheet, View } from 'react-native';
+import { useIsFocused, useRouter, useSegments } from 'expo-router';
 import { RecordingTime, useRecordAudio } from '@/hooks/useRecordAudio';
 import { Body } from '@/components/Typography';
 import { colors, fonts } from '@/theme/tokens';
@@ -8,12 +9,19 @@ import { colors, fonts } from '@/theme/tokens';
 // reachable without requiring a trip back to Home.
 export function RecordingBar() {
   const { isRecording, isRecordingPaused, hasUnsavedRecording, isSavingRecording, stopRecording } = useRecordAudio();
-  if (!isRecording && !hasUnsavedRecording && !isSavingRecording) return null;
+  const router = useRouter();
+  const focused = useIsFocused();
+  const segments = useSegments();
+  if (!focused || (!isRecording && !hasUnsavedRecording && !isSavingRecording)) return null;
   const status = isSavingRecording ? 'Saving on this device…' : hasUnsavedRecording ? 'Recording unsaved'
     : isRecordingPaused ? 'Microphone interrupted' : <>Recording · <RecordingTime /></>;
   return (
     <View style={styles.bar}>
-      <Body style={styles.status}>{status}</Body>
+      <Pressable accessibilityRole="button" accessibilityLabel="Return to recorder" accessibilityHint="Opens the full recording controls"
+        style={styles.returnButton} onPress={() => segments[0] === '(tabs)' ? router.navigate('/') : router.dismissTo('/')}>
+        <Body style={styles.status}>{status}</Body>
+        <Body style={styles.open}>Open recorder</Body>
+      </Pressable>
       {!isSavingRecording ? (
         <Pressable accessibilityRole="button" style={styles.action} onPress={() => void stopRecording()}>
           <Body style={styles.label}>{hasUnsavedRecording ? 'Save again' : 'Stop and save'}</Body>
@@ -24,8 +32,10 @@ export function RecordingBar() {
 }
 
 const styles = StyleSheet.create({
-  bar: { backgroundColor: colors.terracotta, paddingHorizontal: 18, flexDirection: 'row', gap: 10, alignItems: 'center', minHeight: 48 },
-  status: { flex: 1, color: '#fff', fontSize: 14, lineHeight: 20, fontVariant: ['tabular-nums'] },
-  action: { minHeight: 44, justifyContent: 'center', paddingHorizontal: 6 },
-  label: { color: '#fff', fontFamily: fonts.bodySemibold, fontSize: 14, textDecorationLine: 'underline' },
+  bar: { backgroundColor: colors.night, paddingHorizontal: 18, flexDirection: 'row', gap: 10, alignItems: 'center', minHeight: 48 },
+  returnButton: { flex: 1, minHeight: 56, paddingVertical: 7, justifyContent: 'center', gap: 2 },
+  open: { fontSize: 12, color: '#CFDBD6' },
+  status: { color: colors.paper, fontSize: 14, lineHeight: 20, fontVariant: ['tabular-nums'] },
+  action: { minHeight: 44, maxWidth: '50%', justifyContent: 'center', paddingHorizontal: 6 },
+  label: { color: colors.sun, fontFamily: fonts.bodySemibold, fontSize: 14, textDecorationLine: 'underline' },
 });

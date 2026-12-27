@@ -374,6 +374,29 @@ test('focus refresh recovers a failed tab and an older request cannot overwrite 
   assert.deepEqual(render().data, ['latest']);
 });
 
+test('a direct account change hides earlier data immediately and a failed refresh cannot restore it', async () => {
+  const state = hooks();
+  let account = 'first';
+  const fetcher = async token => {
+    if (token === 'second') throw new Error('Offline');
+    return ['private history'];
+  };
+  const { useAuthedFetch } = load('hooks/useAuthedFetch.ts', {
+    react: state.react, 'expo-router': state.router, '@/api/http': http,
+    '@/auth/AuthContext': { useAuth: () => ({ accessToken: account, user: { id: account } }) },
+  });
+  const render = () => state.render(() => useAuthedFetch(fetcher, [], 'Could not load data'));
+  const old = render();
+  await old.refresh();
+  assert.deepEqual(render().data, ['private history']);
+  account = 'second';
+  assert.deepEqual(render().data, []);
+  await render().refresh();
+  old.setData(['late arrival']);
+  assert.equal(render().error, 'Offline');
+  assert.deepEqual(render().data, []);
+});
+
 test('rapid privacy setting changes save in order and a failure restores actual server state', async () => {
   const state = hooks();
   let settings = { saveTranscripts: false, includeTranscriptInReflect: false };
@@ -658,7 +681,7 @@ test('conversation deletion confirms on web and native, retains failures, and na
     stats: { talk_listen_ratio: 1, question_count: 1, interruption_count: 0,
       session_duration_minutes: 2, user_speech_duration_minutes: 1, estimated_wpm: 120 },
   });
-  const { AnalyticsScreen, transcriptPages } = load('screens/AnalyticsScreen.tsx', {
+  const { AnalyticsScreen, transcriptPages, locatePassage } = load('screens/AnalyticsScreen.tsx', {
     '@/data/coachingGoals': goals,
     react: state.react,
     'react-native': { Platform: platform, Alert: { alert: (_title, _message, actions) => { buttons = actions; } },
@@ -674,6 +697,13 @@ test('conversation deletion confirms on web and native, retains failures, and na
     '@/components/ReflectCTA': {}, '@/components/charts': {}, '@/components/meters': {},
   }, { confirm: () => confirmed });
   const transcript = 'x'.repeat(2399) + '🙂' + 'Speaker A: text.\n'.repeat(4000);
+  const context = '🌿'.repeat(65) + 'a'.repeat(2300) + 'Tea☕' + 'z'.repeat(180);
+  const focus = locatePassage(context, 2365, 4);
+  assert.equal(focus.start, 2430);
+  assert.equal(focus.match, 'Tea☕');
+  assert.ok(focus.before.length < 100 && focus.after.length < 145);
+  assert.equal(locatePassage(context, -1, 4), null);
+  assert.equal(locatePassage(context, 99000, 4), null);
   const pages = transcriptPages(transcript);
   assert.equal(pages.join(''), transcript);
   assert.ok(pages.every(page => page.length <= 2400 && !/[\uD800-\uDBFF]$/.test(page)));
@@ -1046,12 +1076,14 @@ test('Record screen exposes Settings recovery and explains an interrupted microp
   const dialogs = [];
   let recording = { needsMicrophoneSettings: true, pendingRecordings: [] };
   const { HomeScreen } = load('screens/HomeScreen.tsx', {
+    '@/components/Dawn': {},
     react: state.react,
     'react-native': { Platform: { OS: 'ios' }, StyleSheet: { create: styles => styles },
+      useWindowDimensions: () => ({ height: 812, fontScale: 1 }),
       Pressable: 'Pressable', View: 'View', Linking: { async openSettings() {
         opened++; if (fail) throw new Error('Unavailable');
       } }, Alert: { alert: (...args) => dialogs.push(args) } },
-    'expo-router': { useRouter: () => ({}) }, 'react-native-svg': {},
+    'expo-router': { useRouter: () => ({}), useIsFocused: () => true }, 'react-native-svg': {},
     '@/components/Screen': { Screen: 'Screen' }, '@/components/Typography': { Body: 'Body', Serif: 'Serif', Eyebrow: 'Eyebrow' },
     '@/components/Icon': { Icon: {} }, '@/theme/tokens': { colors: {}, fonts: {} },
     '@/auth/AuthContext': auth, '@/hooks/useDebriefs': { useDebriefs: () => ({ listItems: [] }) },
@@ -1281,11 +1313,15 @@ test('Insights keeps every conversation regardless of date formatting and shows 
 test('recording controls on a different tab stop or retry the same clip without starting another', async () => {
   let stops = 0;
   const control = { isRecording: true, async stopRecording() { stops++; } };
+  let focused = false;
   const { RecordingBar } = load('components/RecordingBar.tsx', {
+    'expo-router': { useIsFocused: () => focused, useRouter: () => ({}), useSegments: () => ['(tabs)', 'insights'] },
     react: React, 'react-native': { View: 'View', Pressable: 'Pressable', StyleSheet: { create: value => value } },
     '@/components/Typography': { Body: 'Body' }, '@/theme/tokens': { colors: {}, fonts: {} },
     '@/hooks/useRecordAudio': { useRecordAudio: () => control, RecordingTime: 'RecordingTime' },
   });
+  assert.equal(RecordingBar(), null);
+  focused = true;
   assert.match(JSON.stringify(RecordingBar()), /Recording · /);
   RecordingBar().props.children[1].props.onPress();
   assert.equal(stops, 1);

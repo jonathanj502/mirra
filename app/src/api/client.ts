@@ -336,8 +336,8 @@ export async function fetchDebriefs(token: string, offset = 0): Promise<DebriefC
   return raw.map(toDebrief);
 }
 
-export async function fetchDebrief(token: string, id: string): Promise<DebriefCard> {
-  const raw = await fetch(endpoint(`/debriefs/${encodeURIComponent(id)}`), {
+export async function fetchDebrief(token: string, id: string, includeTranscript = true): Promise<DebriefCard> {
+  const raw = await fetch(endpoint('/debriefs/' + encodeURIComponent(id) + (includeTranscript ? '' : '?include_transcript=false')), {
     headers: { Authorization: `Bearer ${token}` },
   }).then((r) => parseResponse<RawDebrief>(r));
   return toDebrief(raw);

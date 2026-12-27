@@ -1,7 +1,7 @@
 # Mirra — App
 
 React Native (Expo + TypeScript) implementation of the Mirra mobile design.
-The six screens use native components and fetch live data through the FastAPI
+The screens use native components and fetch live data through the FastAPI
 backend. Transcription, debrief coaching, and Reflect use one server-side
 `OPENAI_API_KEY`; this key never belongs in the app's public environment.
 
@@ -21,9 +21,10 @@ npx expo start          # then press i (iOS), a (Android), or scan in Expo Go
 | Route | Screen | Notes |
 |---|---|---|
 | `/` (tab: Record) | `HomeScreen` | Greeting, record control, durable upload queue, recents, import action |
-| `/insights` (tab) | `InsightsIndexScreen` | Swipeable week index, conversations grouped by day |
+| `/insights` (tab) | `InsightsIndexScreen` | Week selector, conversations grouped by day and full-history search |
 | `/progress` (tab) | `ProgressScreen` | Daily-minutes bars + 6 expandable weekly metric cards + strengths/nudges |
 | `/profile` (tab) | `ProfileScreen` | Identity, stats, settings, consent, export and account deletion |
+| `/search` | `MemoryScreen` | Search the signed-in account’s saved conversations and jump to a transcript match |
 | `/conversation` | `AnalyticsScreen` | Single-conversation deep-dive (Talk/Listen, Questions, Turn-floor offset, Energy, LSM radar, Vocabulary) |
 | `/reflect` | `ReflectScreen` | Conversation coaching or aggregate coaching for the selected week, retry, and local chat clearing |
 | `/auth` | `AuthCallback` | Native return from email confirmation, Google sign-in or password recovery |
@@ -34,10 +35,11 @@ The root layout presents `AuthScreen` during sign-in and password recovery. New 
 
 ```
 app/                    expo-router routes (thin wrappers)
-  (tabs)/               bottom-tab group + custom floating glass bar
+  (tabs)/               bottom tabs with safe-area clearance
   auth.tsx
   conversation.tsx
   reflect.tsx
+  search.tsx
 src/
   theme/tokens.ts       dawn palette, fonts, radii, shadows (from tokens.css)
   data/                 Reflect starter prompts and introductory copy
@@ -45,21 +47,16 @@ src/
                         FloatingTabBar, charts (react-native-svg port),
                         meters (FillerBars/SyncBars/OffsetZoneLegend),
                         ExpandableMetric, WeekPaginator, ReflectCTA
-  screens/              sign-in and the six main screens
+  screens/              sign-in, search and coaching screens
 ```
 
-## Fidelity notes
+## Design and conversation memory
 
-- Charts are a 1:1 port of the prototype's pure-SVG charts to `react-native-svg`.
-  The design's default "bold" chart style is baked in (thicker line strokes,
-  rounded bars).
-- The floating tab bar uses `expo-blur` for the glass effect (the web used
-  `backdrop-filter`).
-- The record button's radial gradient uses an SVG `RadialGradient`; the avatar
-  uses `expo-linear-gradient`.
-- Tweaks-panel theming (alt palettes / aesthetics / coaching tone) was a
-  design-canvas affordance and is not part of the shipped app; the `dawn` /
-  `soft` / `warm` defaults are applied directly.
+A static SVG in `Dawn.tsx` changes between the daytime and recording states. Only the focused timer label updates. The bottom tabs reserve their own space. Weekly views have earlier and later controls plus a date picker for weeks with saved data.
+
+Open the magnifying glass on Record or **Search all conversations** in Insights. The search matches words in any order, ignoring case. It searches saved titles, observations, patterns, next steps and available transcripts. Punctuation is literal. Filter by source and date saved. Open a transcript result to see the matching passage, then use **Read in context** for its page. Search needs a connection. Unsynced recordings, deleted conversations and unsaved transcripts have no searchable text.
+
+Install `supabase/migrations/20261227000100_conversation_memory.sql` after the earlier migrations and run the matching FastAPI backend. Search uses `POST /debriefs/search` with a bearer token. The backend derives the account ID and calls a service-role-only function. It returns up to 20 short excerpts at a time. Search terms stay out of URLs, persistent client storage and AI requests. Keep HTTP request and response body logging disabled. No transcript backfill, vector index or new AI key is needed.
 
 ## Offline recording and recovery
 

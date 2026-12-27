@@ -9,7 +9,8 @@ import {
   TextInput,
   View,
 } from 'react-native';
-import { Body, Eyebrow, Serif } from '@/components/Typography';
+import { Dawn, Wordmark } from '@/components/Dawn';
+import { Body, Serif } from '@/components/Typography';
 import { colors, fonts } from '@/theme/tokens';
 import { isSupabaseConfigured } from '@/config/env';
 import { useAuth } from '@/auth/AuthContext';
@@ -50,6 +51,7 @@ export function AuthScreen() {
   const [mode, setMode] = useState<Mode>(auth.recovering ? 'reset' : 'sign-in');
   const [identifier, setIdentifier] = useState('');
   const [password, setPassword] = useState('');
+  const [showPassword, setShowPassword] = useState(false);
   const [sending, setSending] = useState(false);
   const [message, setMessage] = useState('');
   const [status, setStatus] = useState<AuthStatus | null>(null);
@@ -90,6 +92,7 @@ export function AuthScreen() {
   }, []);
 
   function change(next: Mode) {
+    setShowPassword(false);
     if (lock.current) return;
     setMode(next);
     setMessage('');
@@ -135,8 +138,8 @@ export function AuthScreen() {
     }
   }
 
-  const copy = signIn ? 'Use your email or existing username to find your conversations.'
-    : signUp ? 'Verify an email you can access. You’ll also use it to recover your password.'
+  const copy = signIn ? 'Sign in with your email or original username.'
+    : signUp ? 'Get one idea to try after each conversation. Verify your email to save your history and recover your account.'
     : mode === 'confirm' ? `Open the confirmation link sent to ${address} on this device. Already confirmed? Sign in with your password.`
     : reset ? `Set a new password for ${auth.session?.user.email ?? 'your account'}.`
     : 'Enter your account email. Username-only accounts can’t receive reset links. Use the original username and password to keep your history.';
@@ -144,7 +147,8 @@ export function AuthScreen() {
   return (
     <KeyboardAvoidingView style={styles.root} behavior={Platform.OS === 'ios' ? 'padding' : 'height'}>
       <ScrollView contentContainerStyle={styles.content} keyboardShouldPersistTaps="handled" contentInsetAdjustmentBehavior="automatic">
-        <Eyebrow>Mirra</Eyebrow>
+        <Wordmark />
+        {(signIn || signUp) && <View style={styles.art}><Dawn height={130} /></View>}
         <Serif accessibilityRole="header" style={styles.title}>{titles[mode]}</Serif>
         <Body style={styles.copy}>{copy}</Body>
         {!isSupabaseConfigured ? (
@@ -154,7 +158,7 @@ export function AuthScreen() {
             {signIn || signUp ? (
               <View style={styles.modeSwitch}>
                 {(['sign-in', 'sign-up'] as const).map(next => (
-                  <Pressable key={next} accessibilityRole="button" accessibilityState={{ selected: mode === next }}
+                  <Pressable key={next} accessibilityRole="button" accessibilityState={{ selected: mode === next }} aria-pressed={mode === next}
                     disabled={sending} onPress={() => change(next)} style={[styles.modeButton, mode === next && styles.modeButtonActive]}>
                     <Body style={[styles.modeText, mode === next && styles.modeTextActive]}>{next === 'sign-in' ? 'Sign in' : 'Sign up'}</Body>
                   </Pressable>
@@ -180,11 +184,15 @@ export function AuthScreen() {
               {signIn ? 'Enter a complete email or your original username.' : 'Enter a valid email address.'}
             </Body> : null}
             {wantsPassword ? (
+              <View style={styles.passwordRow}>
               <TextInput ref={passwordField} value={password} onChangeText={setPassword} editable={!sending}
-                autoCapitalize="none" autoCorrect={false} secureTextEntry maxLength={128}
+                autoCapitalize="none" autoCorrect={false} secureTextEntry={!showPassword} maxLength={128}
                 autoComplete={signIn ? 'password' : 'new-password'} accessibilityLabel={signIn ? 'Password' : 'New password'}
-                placeholder={signIn ? 'Password' : 'Password (8 or more characters)'} placeholderTextColor={colors.muted}
-                style={styles.input} returnKeyType="done" onSubmitEditing={() => void submit()} />
+                placeholder={signIn ? 'Password' : '8+ character password'} placeholderTextColor={colors.muted}
+                style={[styles.input, { flex: 1, minWidth: 0 }]} returnKeyType="done" onSubmitEditing={() => void submit()} />
+              <Pressable accessibilityRole="button" accessibilityLabel={showPassword ? 'Hide password' : 'Show password'} style={styles.reveal}
+                onPress={() => setShowPassword(!showPassword)}><Body style={styles.linkText}>{showPassword ? 'Hide' : 'Show'}</Body></Pressable>
+              </View>
             ) : null}
             {message || auth.authError ? <Body accessibilityRole="alert" style={styles.message}>{message || auth.authError}</Body> : null}
             <Pressable accessibilityRole="button" onPress={() => void submit()} disabled={sending || !ready}
@@ -220,7 +228,8 @@ export function AuthScreen() {
 
 const styles = StyleSheet.create({
   root: { flex: 1, backgroundColor: colors.paper },
-  content: { gap: 14, padding: 24, paddingVertical: 56, flexGrow: 1, justifyContent: 'center', width: '100%', maxWidth: 460, alignSelf: 'center' },
+  content: { gap: 14, padding: 24, paddingTop: 30, paddingBottom: 56, flexGrow: 1, width: '100%', maxWidth: 460, alignSelf: 'center' },
+  art: { marginHorizontal: -24, marginTop: -10, marginBottom: 4 },
   link: { minHeight: 44, alignItems: 'center', justifyContent: 'center' },
   linkText: { fontSize: 14, color: colors.terracotta, fontFamily: fonts.bodySemibold },
   title: { fontSize: 36, lineHeight: 44, color: colors.ink },
@@ -233,11 +242,13 @@ const styles = StyleSheet.create({
     gap: 4,
   },
   modeButton: { flex: 1, minHeight: 44, borderRadius: 11, alignItems: 'center', justifyContent: 'center' },
-  modeButtonActive: { backgroundColor: colors.card },
-  modeText: { fontSize: 13, color: colors.muted, fontFamily: fonts.bodyMedium },
-  modeTextActive: { color: colors.ink },
+  modeButtonActive: { backgroundColor: colors.grove },
+  modeText: { fontSize: 15, color: colors.muted, fontFamily: fonts.bodyMedium },
+  modeTextActive: { color: '#fff' },
+  passwordRow: { flexDirection: 'row', gap: 10, alignItems: 'center' },
+  reveal: { minHeight: 44, minWidth: 44, justifyContent: 'center', alignItems: 'center' },
   input: {
-    height: 50,
+    minHeight: 52, paddingVertical: 11,
     borderRadius: 14,
     borderWidth: 1,
     borderColor: colors.hairline,
@@ -245,13 +256,13 @@ const styles = StyleSheet.create({
     paddingHorizontal: 16,
     color: colors.ink,
     fontFamily: fonts.body,
-    fontSize: 15,
+    fontSize: 16,
   },
-  button: { height: 50, borderRadius: 14, backgroundColor: colors.terracotta, alignItems: 'center', justifyContent: 'center' },
+  button: { minHeight: 52, paddingVertical: 11, borderRadius: 14, backgroundColor: colors.terracotta, alignItems: 'center', justifyContent: 'center' },
   buttonDisabled: { opacity: 0.55 },
   buttonText: { color: '#FBF6EA', fontFamily: fonts.bodySemibold, fontSize: 14 },
   googleButton: {
-    height: 50,
+    minHeight: 52, paddingVertical: 11,
     borderRadius: 14,
     borderWidth: 1,
     borderColor: colors.hairline,

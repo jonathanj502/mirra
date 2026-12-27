@@ -25,15 +25,13 @@ export const MicIcon = ({ size = 22, color = colors.ink }: IconProps) => (
 
 export const SparkIcon = ({ size = 22, color = colors.ink }: IconProps) => (
   <Svg viewBox="0 0 24 24" width={size} height={size}>
-    <Path d="M3 15l4-4 3 3 5-7 4 5 2-2" strokeWidth={1.5} {...base(color)} />
-    <Circle cx={20} cy={10} r={0.8} fill={color} />
+    <Path d="M5 4h14a2 2 0 012 2v10a2 2 0 01-2 2h-8l-5 3v-3H5a2 2 0 01-2-2V6a2 2 0 012-2ZM7 9h10M7 13h6" strokeWidth={1.65} {...base(color)} />
   </Svg>
 );
 
 export const TrendIcon = ({ size = 22, color = colors.ink }: IconProps) => (
   <Svg viewBox="0 0 24 24" width={size} height={size}>
-    <Path d="M4 18c3-4 5-6 8-4s5 0 8-6" strokeWidth={1.5} {...base(color)} />
-    <Circle cx={20} cy={8} r={1.4} fill={color} />
+    <Path d="M5 19v-6m7 6V5m7 14V9" strokeWidth={2.6} {...base(color)} />
   </Svg>
 );
 
@@ -64,7 +62,15 @@ export const DotsIcon = ({ size = 20, color = colors.ink }: IconProps) => (
   </Svg>
 );
 
+export const SearchIcon = ({ size = 21, color = colors.ink }: IconProps) => (
+  <Svg viewBox="0 0 24 24" width={size} height={size}>
+    <Circle cx={10.5} cy={10.5} r={7} strokeWidth={1.8} {...base(color)} />
+    <Path d="m16 16 5 5" strokeWidth={1.8} {...base(color)} />
+  </Svg>
+);
+
 export const Icon = {
+  search: SearchIcon,
   mic: MicIcon,
   spark: SparkIcon,
   trend: TrendIcon,

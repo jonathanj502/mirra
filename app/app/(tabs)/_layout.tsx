@@ -1,4 +1,4 @@
-// Bottom tabs with the custom floating glass bar.
+// The bar takes its own space so it never covers scrollable content.
 import React from 'react';
 import { Tabs } from 'expo-router';
 import { FloatingTabBar, TabId } from '@/components/FloatingTabBar';

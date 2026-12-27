@@ -56,7 +56,7 @@ function Avatar({ initials = 'MC', size = 84 }: { initials?: string; size?: numb
       start={{ x: 0, y: 0 }} end={{ x: 1, y: 1 }}
       style={[styles.avatar, { width: size, height: size, borderRadius: size / 2 }]}
     >
-      <Serif style={{ fontSize: size * 0.46, color: '#FBF6EA' }}>{initials}</Serif>
+      <Serif numberOfLines={1} adjustsFontSizeToFit style={{ fontSize: size * 0.46, color: '#FBF6EA', textAlign: 'center' }}>{initials}</Serif>
     </LinearGradient>
   );
 }
@@ -64,7 +64,7 @@ function Avatar({ initials = 'MC', size = 84 }: { initials?: string; size?: numb
 function StatPill({ value, label, accent }: { value: string; label: string; accent: string }) {
   return (
     <View style={styles.statPill}>
-      <Serif style={{ fontSize: 24, lineHeight: 24, color: accent }}>{value}</Serif>
+      <Body style={{ fontSize: 19, fontFamily: fonts.bodySemibold, lineHeight: 26, color: accent }}>{value}</Body>
       <Body style={styles.statLabel}>{label}</Body>
     </View>
   );
@@ -291,7 +291,7 @@ function SettingsSheet({
               <View style={styles.factBox}>
                 <Body style={styles.factTitle}>Privacy & AI</Body>
                 <Body style={styles.factText}>{AI_DISCLAIMER}</Body>
-                <Body style={styles.factTitle}>Before you record</Body>
+                <Body style={[styles.factTitle, { marginTop: 14 }]}>Before you record</Body>
                 <Body style={styles.factText}>{RECORDING_NOTICE}</Body>
               </View>
               <Pressable accessibilityRole="button" disabled={!user || withdrawing} style={styles.helpAction}
@@ -433,7 +433,7 @@ function AccountMenu({
           <View style={styles.sheetHeader}>
             <View style={{ flex: 1, minWidth: 0 }}>
               <Eyebrow>Account</Eyebrow>
-              <Serif style={styles.sheetTitle}>Mirra Member</Serif>
+              <Serif style={styles.sheetTitle}>Your account</Serif>
               <Body style={styles.accountMenuSubtext}>{label}</Body>
             </View>
             <Pressable accessibilityRole="button" onPress={onClose} hitSlop={10} style={styles.closeButton}>
@@ -501,7 +501,7 @@ export function ProfileScreen() {
   const label = username ? `@${username}` : user?.email ?? 'signed in';
   const initials = (username ?? user?.email ?? 'MI').slice(0, 2).toUpperCase();
   const memberSince = user?.created_at
-    ? new Date(user.created_at).toLocaleDateString(undefined, { month: 'short', year: '2-digit' })
+    ? new Date(user.created_at).toLocaleDateString(undefined, { month: 'short', year: 'numeric' })
     : 'Now';
   const summaryReady = summary !== null && !summaryError;
   const settingsReady = !settingsLoading && !settingsLoadError;
@@ -564,7 +564,7 @@ export function ProfileScreen() {
       onRefresh={() => { void refreshSummary(); void refreshSettings(); }} refreshing={summaryLoading || settingsLoading}>
       {/* Header */}
       <View style={styles.header}>
-        <Eyebrow>You</Eyebrow>
+        <Serif accessibilityRole="header" style={styles.pageTitle}>You</Serif>
         <Pressable
           onPress={() => {
             setAccountError(null);
@@ -582,14 +582,11 @@ export function ProfileScreen() {
 
       {/* Identity */}
       <View style={styles.identity}>
-        <Avatar initials={initials} size={84} />
-        <View style={{ alignItems: 'center' }}>
-          <Serif style={styles.name}>
-            Mirra <SerifItalic style={styles.name}>Member</SerifItalic>
-          </Serif>
-          <Body style={styles.email}>{label}</Body>
+        <Avatar initials={initials} size={60} />
+        <View style={{ flex: 1 }}>
+          <Serif style={styles.name}>{username || 'Your account'}</Serif>
+          <Body style={styles.email}>{username && user?.email && !user.email.endsWith('@users.mirra.local') ? user.email : label}</Body>
         </View>
-        <SerifItalic style={styles.tagline}>"Listening more, talking with care."</SerifItalic>
       </View>
 
       {/* Stats */}
@@ -597,28 +594,6 @@ export function ProfileScreen() {
         <StatPill value={summaryReady ? String(summary.totalConversations) : '—'} label="Conversations" accent={colors.terracotta} />
         <StatPill value={used} label="Used this month" accent={colors.sage} />
         <StatPill value={memberSince} label="Member since" accent={colors.lavender} />
-      </View>
-
-      <View style={styles.planWrap}>
-        <LinearGradient colors={['#2E2A26', '#3D332B'] as const} start={{ x: 0, y: 0 }} end={{ x: 1, y: 1 }} style={styles.planCard}>
-          <View style={styles.planHeading}>
-            <View style={{ flex: 1, minWidth: 0 }}>
-              <Body style={styles.planEyebrow}>Paid plan</Body>
-              <Serif style={styles.planTitle}>Mirra <SerifItalic style={styles.planTitle}>Pro</SerifItalic></Serif>
-            </View>
-            <View style={{ alignItems: 'flex-end' }}>
-              <Serif style={styles.planPrice}>$8</Serif>
-              <Body style={styles.planCopy}>per month</Body>
-            </View>
-          </View>
-          <Body style={styles.planCopy}>Unlimited debriefs. More room to reflect on the conversations that matter.</Body>
-          <Pressable accessibilityRole="button" accessibilityLabel="View Mirra plans"
-            onPress={() => setActivePanel('plan')}
-            style={({ pressed }) => [styles.planButton, pressed && styles.settingPressed]}>
-            <Body style={styles.planButtonText}>View plans</Body>
-          </Pressable>
-          <Body style={styles.planNote}>Purchases are not available in this build.</Body>
-        </LinearGradient>
       </View>
 
       {/* Settings */}
@@ -631,6 +606,15 @@ export function ProfileScreen() {
           <SettingRow label="Help & feedback" hint="Contact, issues, privacy" onPress={() => setActivePanel('help')} isLast />
         </Card>
       </View>
+
+      <Pressable accessibilityRole="button" accessibilityLabel="View Mirra plans"
+        onPress={() => setActivePanel('plan')} style={({ pressed }) => [styles.planCard, pressed && styles.settingPressed]}>
+        <View style={{ flex: 1, gap: 5 }}>
+          <Body style={styles.planTitle}>Mirra Pro · $8 per month</Body>
+          <Body style={styles.planNote}>Compare plans. Purchases aren’t available yet.</Body>
+        </View>
+        <Icon.chevron color={colors.sage} />
+      </Pressable>
 
       <SettingsSheet
         panel={activePanel}
@@ -682,55 +666,48 @@ export function ProfileScreen() {
 }
 
 const styles = StyleSheet.create({
-  planWrap: { paddingHorizontal: 22, paddingTop: 20 },
-  planCard: { padding: 20, borderRadius: 22, gap: 14 },
-  planHeading: { flexDirection: 'row', alignItems: 'center', gap: 12 },
-  planEyebrow: { fontSize: 11, letterSpacing: 1.5, textTransform: 'uppercase', color: colors.terracottaSoft },
-  planTitle: { fontSize: 29, lineHeight: 34, color: colors.paper },
-  planPrice: { fontSize: 34, lineHeight: 38, color: colors.paper },
-  planCopy: { fontSize: 13, lineHeight: 20, color: colors.paper },
-  planButton: { minHeight: 48, padding: 12, borderRadius: 14, backgroundColor: colors.paper, alignItems: 'center', justifyContent: 'center' },
-  planButtonText: { fontSize: 14, fontFamily: fonts.bodySemibold, color: colors.ink },
-  planNote: { fontSize: 12, lineHeight: 18, color: colors.paper, textAlign: 'center' },
+  pageTitle: { fontSize: 39, lineHeight: 46 },
+  planCard: { padding: 17, borderRadius: 18, marginHorizontal: 22, marginVertical: 15, gap: 10, flexDirection: 'row', alignItems: 'center', backgroundColor: colors.mist },
+  planTitle: { fontSize: 16, fontFamily: fonts.bodySemibold, color: colors.grove },
+  planNote: { fontSize: 13, lineHeight: 19, color: colors.ink2 },
   planFeature: { flexDirection: 'row', alignItems: 'center', gap: 10 },
   header: { paddingHorizontal: 22, paddingTop: 4, flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' },
-  headerIconButton: { width: 36, height: 32, borderRadius: 16, alignItems: 'center', justifyContent: 'center' },
-  identity: { paddingHorizontal: 22, paddingTop: 14, alignItems: 'center', gap: 12 },
+  headerIconButton: { width: 44, height: 44, borderRadius: 16, alignItems: 'center', justifyContent: 'center' },
+  identity: { flexDirection: 'row', paddingHorizontal: 22, paddingTop: 22, alignItems: 'center', gap: 12 },
   avatar: {
     alignItems: 'center', justifyContent: 'center',
     shadowColor: '#BA7253', shadowOffset: { width: 0, height: 8 }, shadowOpacity: 0.3, shadowRadius: 22, elevation: 8,
   },
   name: { fontSize: 28, lineHeight: 31, color: colors.ink },
   email: { fontSize: 12.5, color: colors.muted, marginTop: 4 },
-  tagline: { fontSize: 13.5, color: colors.ink2, lineHeight: 20, maxWidth: 280, marginTop: 2, textAlign: 'center' },
-  stats: { paddingHorizontal: 22, paddingTop: 18, flexDirection: 'row', gap: 10 },
-  statPill: { flex: 1, paddingVertical: 14, paddingHorizontal: 12, backgroundColor: colors.card, borderRadius: 16, alignItems: 'center' },
-  statLabel: { fontSize: 10.5, color: colors.muted, letterSpacing: 0.8, textTransform: 'uppercase', marginTop: 6 },
+  stats: { paddingHorizontal: 20, paddingTop: 22, flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
+  statPill: { flexGrow: 1, flexBasis: 92, paddingVertical: 14, paddingHorizontal: 5, backgroundColor: colors.card, borderRadius: 16, alignItems: 'center' },
+  statLabel: { fontSize: 12, lineHeight: 16, color: colors.muted, textAlign: 'center', marginTop: 6 },
 
   settingsWrap: { paddingHorizontal: 22, paddingTop: 20 },
   settingsCard: { paddingVertical: 4, paddingHorizontal: 16 },
   settingRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', paddingVertical: 14 },
   settingPressed: { opacity: 0.7 },
   settingBorder: { borderBottomWidth: 1, borderBottomColor: colors.hairline2 },
-  settingLabel: { fontSize: 14.5, color: colors.ink },
-  settingHint: { fontSize: 11.5, color: colors.muted, marginTop: 2 },
+  settingLabel: { fontSize: 16, color: colors.ink },
+  settingHint: { fontSize: 13, lineHeight: 19, color: colors.muted, marginTop: 4 },
   sheetScrim: { flex: 1, justifyContent: 'flex-end', backgroundColor: 'rgba(42,37,32,0.24)' },
-  sheet: { backgroundColor: colors.paper, borderTopLeftRadius: 24, borderTopRightRadius: 24, paddingHorizontal: 20, paddingTop: 10, paddingBottom: 28 },
+  sheet: { paddingBottom: 44, backgroundColor: colors.paper, borderTopLeftRadius: 24, borderTopRightRadius: 24, paddingHorizontal: 20, paddingTop: 10 },
   sheetGrabber: { alignSelf: 'center', width: 42, height: 4, borderRadius: 2, backgroundColor: 'rgba(42,37,32,0.16)', marginBottom: 14 },
   sheetHeader: { flexDirection: 'row', alignItems: 'flex-start', justifyContent: 'space-between', gap: 14 },
   sheetTitleCluster: { flex: 1, minWidth: 0, flexDirection: 'row', alignItems: 'center', gap: 10 },
-  sheetBackButton: { width: 34, height: 34, borderRadius: 17, alignItems: 'center', justifyContent: 'center', backgroundColor: 'rgba(42,37,32,0.06)' },
+  sheetBackButton: { width: 44, height: 44, borderRadius: 22, alignItems: 'center', justifyContent: 'center', backgroundColor: 'rgba(42,37,32,0.06)' },
   sheetTitle: { fontSize: 24, lineHeight: 28, color: colors.ink, marginTop: 4 },
-  closeButton: { paddingHorizontal: 12, paddingVertical: 8, borderRadius: 999, backgroundColor: colors.card },
-  closeText: { fontSize: 12.5, color: colors.ink2, fontFamily: fonts.bodyMedium },
+  closeButton: { minHeight: 44, justifyContent: 'center', paddingHorizontal: 14, paddingVertical: 8, borderRadius: 999, backgroundColor: colors.card },
+  closeText: { fontSize: 15, color: colors.ink2, fontFamily: fonts.bodyMedium },
   sheetLoading: { paddingVertical: 36, alignItems: 'center' },
   sheetBody: { paddingTop: 16, gap: 12 },
   sheetFooter: { minHeight: 22, paddingTop: 10 },
   switchRow: { flexDirection: 'row', alignItems: 'center', gap: 14, paddingVertical: 8 },
   optionBlock: { gap: 8, paddingTop: 4 },
   optionCaption: { fontSize: 11, color: colors.muted, letterSpacing: 1, textTransform: 'uppercase', fontFamily: fonts.bodyMedium },
-  optionLabel: { fontSize: 14.5, color: colors.ink, lineHeight: 19 },
-  optionHint: { fontSize: 11.5, color: colors.muted, marginTop: 2, lineHeight: 16 },
+  optionLabel: { fontSize: 16, color: colors.ink, lineHeight: 22 },
+  optionHint: { fontSize: 13, color: colors.muted, marginTop: 3, lineHeight: 19 },
   scheduleSettingList: { borderTopWidth: 1, borderBottomWidth: 1, borderColor: colors.hairline2 },
   scheduleSettingRow: { minHeight: 48, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 12, paddingVertical: 12 },
   scheduleSettingBorder: { borderBottomWidth: 1, borderBottomColor: colors.hairline2 },
@@ -746,18 +723,18 @@ const styles = StyleSheet.create({
   choiceRowSelected: { borderColor: 'rgba(208,136,102,0.55)', backgroundColor: 'rgba(208,136,102,0.10)' },
   choiceLabelSelected: { color: colors.terracotta },
   factBox: { padding: 14, borderRadius: 14, backgroundColor: 'rgba(151,168,135,0.14)', marginTop: 4 },
-  factTitle: { fontSize: 13, color: colors.ink, fontFamily: fonts.bodyMedium },
-  factText: { fontSize: 12, color: colors.ink2, lineHeight: 18, marginTop: 3 },
+  factTitle: { fontSize: 15, color: colors.grove, fontFamily: fonts.bodySemibold },
+  factText: { fontSize: 14, color: colors.ink2, lineHeight: 21, marginTop: 5 },
   helpAction: { flexDirection: 'row', alignItems: 'center', gap: 12, paddingVertical: 13, borderBottomWidth: 1, borderBottomColor: colors.hairline2 },
   menuScrim: { flex: 1, justifyContent: 'flex-end', backgroundColor: 'rgba(42,37,32,0.22)' },
-  accountMenu: { backgroundColor: colors.paper, borderTopLeftRadius: 24, borderTopRightRadius: 24, paddingHorizontal: 20, paddingTop: 10, paddingBottom: 28 },
+  accountMenu: { backgroundColor: colors.paper, borderTopLeftRadius: 24, borderTopRightRadius: 24, paddingHorizontal: 20, paddingTop: 10, paddingBottom: 44 },
   accountMenuSubtext: { fontSize: 12, color: colors.muted, marginTop: 4, lineHeight: 17 },
   accountActionList: { marginTop: 16, borderTopWidth: 1, borderTopColor: colors.hairline2 },
-  accountAction: { flexDirection: 'row', alignItems: 'center', gap: 12, paddingVertical: 14 },
+  accountAction: { minHeight: 46, flexDirection: 'row', alignItems: 'center', gap: 12, paddingVertical: 14 },
   accountActionBorder: { borderBottomWidth: 1, borderBottomColor: colors.hairline2 },
   accountActionLabel: { fontSize: 14.5, color: colors.ink, fontFamily: fonts.bodyMedium, lineHeight: 19 },
   accountActionDanger: { color: colors.terracotta },
-  accountActionHint: { fontSize: 11.5, color: colors.muted, marginTop: 2, lineHeight: 16 },
+  accountActionHint: { fontSize: 13, color: colors.muted, marginTop: 3, lineHeight: 19 },
   saveState: { fontSize: 11.5, color: colors.muted },
   errorText: { fontSize: 11.5, color: colors.terracotta, lineHeight: 16 },
   footer: { paddingHorizontal: 22, paddingTop: 14, alignItems: 'center' },

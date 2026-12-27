@@ -170,9 +170,16 @@ Mirra Free includes 5 debriefs per month, configured by `FREE_TIER_CAP`. Mirra P
 | `GET /profile/summary` | profile stats for ProfileScreen |
 | `GET /account/export` | account data export |
 | `GET /settings`, `PATCH /settings` | notification/coaching-tone user settings |
+| `POST /debriefs/search` | authenticated literal search, bounded excerpts and a saved date plus ID cursor. Apply `20261227000100_conversation_memory.sql` first. Keep queries out of URLs and logs. |
 | `GET /analytics/progress` | weekly aggregated stats for ProgressScreen/InsightsIndexScreen |
 | `POST /reflect` | conversation coaching using the selected debrief and the saved transcript preference |
 | `POST /reflect/week/{week_key}` | aggregate coaching for the UTC week starting on the supplied Monday, without transcript excerpts |
+
+## Conversation memory and mobile energy
+
+Search lives at `/search` on the signed-in stack. It covers the owner's saved history beyond the weekly dashboard and the first history page. Transcript links carry numeric code point positions and lengths. Preserve given offsets when working with UTF-16. The focus hook clears excerpts on exit and pauses on lock. A routine token rotation should not trigger another fetch. Coaching requests its display title with `include_transcript=false`.
+
+Home and sign-in use the static vector scene in `Dawn.tsx`. Keep live timers scoped to a focused screen and the foreground. The opaque tab bar reserves layout space. See `docs/RELEASE.md` for physical energy measurements still needed.
 
 ## Conversation goals
 
@@ -193,7 +200,7 @@ The frontend is fully wired to the backend — no more mock data. `src/data/rece
 
 ## Release privacy and operations
 
-- Apply the September 14 deletion-tombstone, September 15 coaching-goal and September 16 long-recording migrations before deploying the current backend. `/health` reports liveness; `/ready` requires the deletion-marker table, coaching-goal column, recording-completion RPC and AI credential.
+- Apply the September 14 deletion-tombstone, September 15 coaching-goal, September 16 long-recording and December 27 conversation-memory migrations before deploying the current backend. `/health` reports liveness; `/ready` requires the deletion-marker table, coaching-goal column, recording-completion RPC and AI credential.
 - Consent lives in `app/src/privacy/aiConsent.ts`. The versioned recording acknowledgement covers local responsibility and all participants on native and web. Old values still cover AI use for existing uploads. Withdrawal in Profile clears both choices on that device. Discard intent is persisted independently of the audio until server acknowledgement.
 - `DELETE /account` removes the authenticated Supabase user with cascading data deletion. `DELETE /debriefs/{id}` uses an account-scoped SQL RPC and a content-free tombstone. SQL advisory locks serialize deletion and replay; the insert trigger rejects resurrection. Tombstones disappear on account deletion and are included in account exports.
 - One pipeline/worker protects the stateful VAD model and memory budget. Reflect has a per-account 60-message/hour process-local limit. Move budgets to shared storage before scaling workers/instances.

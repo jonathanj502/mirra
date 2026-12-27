@@ -15,6 +15,7 @@ from supabase import Client
 
 from app.auth import verify_token
 from app.config import settings
+from app.conversation_search import router as search_router
 from app.dashboard import build_profile_summary, build_progress, enrich_debrief_row, fallback_reflection
 from app.db import get_db
 from app.models.account import AccountExport
@@ -41,6 +42,7 @@ async def lifespan(_app):
 
 
 app = FastAPI(title="Mirra Backend", lifespan=lifespan)
+app.include_router(search_router)
 
 USERNAME_CHARS = set("abcdefghijklmnopqrstuvwxyz0123456789_")
 
@@ -185,11 +187,12 @@ def _password_token(email: str, password: str) -> dict:
     return response.json()
 
 
+_SUMMARY_COLUMNS = "id,session_id,user_id,created_at,observation,pattern_to_reduce,thing_to_try_next,stats"
+
+
 def _fetch_debrief_rows(db: Client, user_id: str, limit: int = 100, offset: int = 0,
                         include_transcript: bool = True) -> list[dict]:
-    columns = "*" if include_transcript else (
-        "id,session_id,user_id,created_at,observation,pattern_to_reduce,thing_to_try_next,stats"
-    )
+    columns = "*" if include_transcript else _SUMMARY_COLUMNS
     result = (
         db.table("debriefs")
         .select(columns)
@@ -202,16 +205,18 @@ def _fetch_debrief_rows(db: Client, user_id: str, limit: int = 100, offset: int 
             for row in (result.data or [])]
 
 
-def _fetch_debrief_row(db: Client, user_id: str, debrief_id: str) -> dict | None:
+def _fetch_debrief_row(db: Client, user_id: str, debrief_id: str, *, include_transcript: bool = True) -> dict | None:
     result = (
         db.table("debriefs")
-        .select("*")
+        .select("*" if include_transcript else _SUMMARY_COLUMNS)
         .eq("user_id", user_id)
         .eq("id", debrief_id)
         .maybe_single()
         .execute()
     )
-    return enrich_debrief_row(result.data) if result and result.data else None
+    if not result or not result.data:
+        return None
+    return enrich_debrief_row(result.data) if include_transcript else {**result.data, "transcript": None}
 
 
 @app.post("/auth/username/sign-up", status_code=410)
@@ -397,10 +402,11 @@ def debriefs(
 @app.get("/debriefs/{debrief_id}", response_model=Debrief)
 def debrief_detail(
     debrief_id: str,
+    include_transcript: bool = Query(True),
     user_id: str = Depends(verify_token),
     db: Client = Depends(get_db),
 ):
-    row = _fetch_debrief_row(db, user_id, debrief_id)
+    row = _fetch_debrief_row(db, user_id, debrief_id, include_transcript=include_transcript)
     if not row:
         raise HTTPException(status_code=404, detail="Debrief not found")
     return row

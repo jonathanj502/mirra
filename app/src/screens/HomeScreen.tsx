@@ -1,8 +1,9 @@
 // Home / Record screen.
 import React, { useEffect } from 'react';
-import { View, Pressable, StyleSheet, ActivityIndicator, Alert, Linking, Platform } from 'react-native';
-import Svg, { Defs, RadialGradient, Stop, Circle, Rect, Path } from 'react-native-svg';
-import { useRouter } from 'expo-router';
+import { View, Pressable, StyleSheet, ActivityIndicator, Alert, Linking, Platform, useWindowDimensions } from 'react-native';
+import Svg, { Path } from 'react-native-svg';
+import { useIsFocused, useRouter } from 'expo-router';
+import { Dawn, Wordmark, Mark } from '@/components/Dawn';
 import { Screen } from '@/components/Screen';
 import { Body, Serif, SerifItalic, Eyebrow } from '@/components/Typography';
 import { Icon } from '@/components/Icon';
@@ -17,87 +18,14 @@ import { useUserSettings } from '@/hooks/useUserSettings';
 import { coachingGoalLabel } from '@/data/coachingGoals';
 import { formatDuration } from '@/utils/timeFormat';
 
-function displayName(email?: string | null, username?: unknown) {
-  if (typeof username === 'string' && username.trim()) return username.trim();
-  if (email) return email.split('@')[0] || 'there';
-  return 'there';
-}
-
-function RecordRing({ inset }: { inset: number }) {
-  return (
-    <View
-      style={{
-        position: 'absolute', top: inset, left: inset, right: inset, bottom: inset,
-        borderRadius: 999, borderWidth: 1,
-        borderColor: inset < -20 ? 'rgba(208,136,102,0.22)' : 'rgba(208,136,102,0.35)',
-      }}
-    />
-  );
-}
-
-function RecordButton({
-  size = 172,
-  recording,
-  unsaved,
-  loading,
-  disabled,
-  onPress,
-}: {
-  size?: number;
-  recording: boolean;
-  unsaved: boolean;
-  loading: boolean;
-  disabled?: boolean;
-  onPress: () => void;
-}) {
-  return (
-    <Pressable
-      onPress={onPress}
-      disabled={loading || disabled}
-      style={{ width: size, height: size, alignItems: 'center', justifyContent: 'center' }}
-      accessibilityRole="button"
-      accessibilityLabel={unsaved ? 'Save recording again' : recording ? 'Stop recording' : 'Start recording'}
-      accessibilityState={{ busy: loading, disabled: !!disabled || loading }}
-    >
-      <RecordRing inset={-28} />
-      <RecordRing inset={-14} />
-      <View style={[styles.recordBtn, recording && styles.recordBtnActive, (loading || disabled) && styles.recordBtnDisabled, { width: size, height: size, borderRadius: size / 2 }]}>
-        <Svg width={size} height={size} style={{ position: 'absolute' }}>
-          <Defs>
-            <RadialGradient id="rec" cx="35%" cy="30%" r="75%">
-              <Stop offset="0" stopColor="#AC6248" />
-              <Stop offset="0.55" stopColor={colors.terracotta} />
-              <Stop offset="1" stopColor="#7D412F" />
-            </RadialGradient>
-          </Defs>
-          <Circle cx={size / 2} cy={size / 2} r={size / 2} fill="url(#rec)" />
-        </Svg>
-        {loading ? (
-          <ActivityIndicator size="large" color="#fff" style={styles.micIcon} />
-        ) : unsaved ? (
-          <Body style={styles.saveLabel}>Save again</Body>
-        ) : recording ? (
-          <View style={styles.stopIcon} />
-        ) : (
-          <Svg viewBox="0 0 24 24" width={48} height={48} style={styles.micIcon}>
-            <Rect x={9} y={3} width={6} height={12} rx={3} fill="#fff" />
-            <Path d="M5 11a7 7 0 0 0 14 0" fill="none" stroke="#fff" strokeWidth={1.4} strokeLinecap="round" strokeLinejoin="round" />
-            <Path d="M12 18v3" fill="none" stroke="#fff" strokeWidth={1.4} strokeLinecap="round" strokeLinejoin="round" />
-          </Svg>
-        )}
-      </View>
-    </Pressable>
-  );
-}
-
 function RecentRow({ item, isLast, onPress }: { item: ConversationListItem; isLast: boolean; onPress: () => void }) {
   return (
-    <Pressable accessibilityRole="button" onPress={onPress} style={[styles.recentRow, !isLast && styles.rowBorder]}>
-      <View style={[styles.dot, { backgroundColor: colors[item.tone as keyof typeof colors] ?? colors.sage }]} />
+    <Pressable accessibilityRole="button" accessibilityLabel={item.title + ', ' + item.when + ', ' + item.duration} onPress={onPress} style={[styles.recentRow, !isLast && styles.rowBorder]}>
+      <Mark size={20} color={colors.sage} />
       <View style={{ flex: 1, minWidth: 0 }}>
         <Serif style={styles.recentTitle}>{item.title}</Serif>
         <Body style={styles.recentMeta}>
-          {item.when} · {item.duration} · <SerifItalic style={styles.recentNote}>{item.note}</SerifItalic>
+          {item.when} · {item.duration}
         </Body>
       </View>
       <Icon.chevron color="rgba(42,37,32,0.35)" />
@@ -109,7 +37,6 @@ function ImportButton({ onPress, loading, disabled }: { onPress: () => void; loa
   return (
     <Pressable
       style={[styles.importBtn, (loading || disabled) && styles.importBtnDisabled]}
-      hitSlop={8}
       onPress={onPress}
       disabled={loading || disabled}
       accessibilityLabel="Import audio recording"
@@ -124,12 +51,16 @@ function ImportButton({ onPress, loading, disabled }: { onPress: () => void; loa
           <Path d="M3 11v3a1.5 1.5 0 0 0 1.5 1.5h9a1.5 1.5 0 0 0 1.5-1.5v-3" fill="none" stroke={colors.terracotta} strokeWidth={1.5} strokeLinecap="round" strokeLinejoin="round" />
         </Svg>
       )}
+      <Body style={styles.importLabel}>Import</Body>
     </Pressable>
   );
 }
 
 export function HomeScreen() {
   const router = useRouter();
+  const focused = useIsFocused();
+  const { height, fontScale } = useWindowDimensions();
+  const liveSpace = Math.max(0, Math.min(120, (height - 600) * .35 - Math.max(0, fontScale - 1) * 90));
   const { user, accessToken } = useAuth();
   const { settings, loading: settingsLoading, loadError: settingsError } = useUserSettings(accessToken);
   const { listItems, loading, error, setDebriefs, refresh, hasMore, loadMore, loadingMore, pageError } = useDebriefs();
@@ -138,21 +69,26 @@ export function HomeScreen() {
     pendingRecordings, uploadingId, uploadMessage, latestDebrief, queueError, needsAIConsent, resumeUploads, retryUpload, discard,
     toggleRecording, error: recordingError } = useRecordAudio();
   const busy = importing || isRecording || isSavingRecording || isStartingRecording || hasUnsavedRecording;
+  const lastCompletion = React.useRef(latestDebrief);
   useEffect(() => {
-    if (latestDebrief) {
+    if (lastCompletion.current === latestDebrief) return;
+    lastCompletion.current = latestDebrief;
+    // Returning to this route already refreshes history through useAuthedFetch.
+    // A completed upload should only wake the currently visible Home screen.
+    if (latestDebrief && focused) {
       setDebriefs(items => [latestDebrief, ...items.filter(item => item.id !== latestDebrief.id)]);
       void refresh();
     }
-  }, [latestDebrief, setDebriefs, refresh]);
-  const today = new Date().toLocaleDateString(undefined, { weekday: 'long', month: 'short', day: 'numeric' });
-  const name = displayName(user?.email, user?.user_metadata?.username);
-  const heroHint = isSavingRecording
-    ? 'Saving on this device…'
-    : isRecordingPaused ? 'Microphone interrupted · tap to stop and save'
-    : isRecording
-      ? <><RecordingTime /> · tap to stop</>
-      : isStartingRecording ? 'Starting microphone…' : hasUnsavedRecording ? 'Tap to save recording' : 'Tap to record · works offline';
+  }, [latestDebrief, focused, setDebriefs, refresh]);
+  const username = user?.user_metadata?.username;
+  const name = typeof username === 'string' && username.trim().length <= 22 ? username.trim() : '';
   const latest = listItems[0];
+  const older = listItems.slice(1);
+  const active = isRecording || isSavingRecording || hasUnsavedRecording;
+  const working = isSavingRecording || isStartingRecording;
+  const action = isSavingRecording ? 'Saving on this device…' : isStartingRecording ? 'Starting microphone…'
+    : hasUnsavedRecording ? 'Save again' : isRecording ? 'Stop and save' : 'Tap to record';
+  const search = () => router.push('/search');
 
   async function handleImport() {
     await importAudio();
@@ -175,32 +111,50 @@ export function HomeScreen() {
   }
 
   return (
-    <Screen topOffset={56} recordingControls={false} onRefresh={refresh} refreshing={loading}>
-      {/* Header */}
+    <Screen topOffset={56} dark={active} recordingControls={false} onRefresh={busy ? undefined : refresh} refreshing={loading}>
       <View style={styles.header}>
-        <View style={{ flex: 1, minWidth: 0 }}>
-          <Eyebrow>{today}</Eyebrow>
-          <Serif style={styles.greetingTitle}>
-            Hello,{'\n'}
-            <SerifItalic style={styles.greetingTitle}>{name.length > 22 ? name.slice(0, 21) + '…' : name}.</SerifItalic>
-          </Serif>
-        </View>
-        <ImportButton onPress={handleImport} loading={importing} disabled={busy && !importing} />
+        <Wordmark dark={active} />
+        {!active && <View style={styles.tools}>
+          <Pressable accessibilityRole="button" accessibilityLabel="Search conversations" style={styles.search} onPress={search}>
+            <Icon.search />
+          </Pressable>
+          <ImportButton onPress={handleImport} loading={importing} disabled={busy && !importing} />
+        </View>}
       </View>
-
-
-      {/* Record hero */}
+      {active ? (
+        <View style={[styles.live, { marginTop: (height < 650 ? 12 : 34) + liveSpace }]}>
+          <Body accessibilityLiveRegion="polite" style={styles.liveLabel}>{isSavingRecording ? 'Saving' : hasUnsavedRecording ? 'Not saved yet'
+            : isRecordingPaused ? 'Microphone interrupted · tap to stop and save' : '●  Recording'}</Body>
+          <Body style={styles.timer} adjustsFontSizeToFit numberOfLines={1}>{focused && <RecordingTime />}</Body>
+        </View>
+      ) : (
+        <View style={styles.intro}>
+          <Serif accessibilityRole="header" style={styles.greeting}>{name ? <>Hello, <SerifItalic>{name}.</SerifItalic></> : 'Ready to listen?'}</Serif>
+        </View>
+      )}
+      <Dawn night={active} height={active && height >= 680 ? 216 : 175} />
       <View style={styles.hero}>
-        <RecordButton size={172} recording={isRecording} unsaved={hasUnsavedRecording} loading={isSavingRecording || isStartingRecording}
-          disabled={importing} onPress={handleRecord} />
-        <Body style={[styles.heroHint, isRecording && styles.recordingHint]}>{heroHint}</Body>
-        <Body style={styles.consentHint}>
-          {isRecording ? (Platform.OS === 'web' ? 'Keep this tab open while recording.' : 'You can lock your screen. Return here to stop and save.')
-            : 'Ask everyone before recording and sharing audio for AI analysis.'}
+        <Pressable onPress={handleRecord} disabled={working || importing}
+          accessibilityRole="button" accessibilityState={{ busy: working, disabled: !!(working || importing) }}
+          accessibilityLabel={hasUnsavedRecording ? 'Save recording again' : isRecording ? 'Stop recording' : 'Start recording'}
+          style={({ pressed }) => [styles.trigger, pressed && { opacity: .8, transform: [{ scale: .97 }] }]}>
+          <View style={[styles.rim, active && { borderColor: colors.night }]}>
+            <View style={[styles.button, active && { backgroundColor: colors.coral }, (working || importing) && { opacity: .7 }]}>
+              {working ? <ActivityIndicator size="large" color="white" /> : hasUnsavedRecording ? <Body style={styles.save}>Save</Body>
+                : isRecording ? <View style={styles.stop} /> : <Icon.mic color="#fff" size={46} />}
+            </View>
+          </View>
+          <Body style={[styles.action, active && styles.bright]}>{action}</Body>
+        </Pressable>
+        <Body style={[styles.hint, active && { color: '#CFDBD6' }]}>
+          {hasUnsavedRecording ? 'Keep Mirra open until your recording is saved.' : working ? 'Please keep Mirra open.'
+            : isRecordingPaused ? 'Save the audio captured before the interruption.'
+            : isRecording ? (Platform.OS === 'web' ? 'Keep this tab open while recording.' : 'It’s safe to lock your screen. Return here to stop.')
+            : 'Works offline. Ask everyone before recording and sharing audio for AI analysis.'}
         </Body>
-        <Body style={styles.consentHint}>Up to 24 hours per conversation · 2 GiB per file.</Body>
-        {recordingNotice ? <Body accessibilityRole="alert" style={styles.audioError}>{recordingNotice}</Body> : null}
-        {recordingError ? <Body accessibilityRole="alert" style={styles.audioError}>{recordingError}</Body> : null}
+        <View style={[{ alignSelf: 'stretch' }, active && styles.darkAlerts]}>
+        {recordingNotice ? <Body accessibilityRole="alert" style={[styles.audioError, active && styles.bright]}>{recordingNotice}</Body> : null}
+        {recordingError ? <Body accessibilityRole="alert" style={[styles.audioError, active && styles.bright]}>{recordingError}</Body> : null}
         {(needsMicrophoneSettings || needsNotificationSettings) && Platform.OS !== 'web' ? (
           <Pressable accessibilityRole="button" style={styles.recoveryButton}
             onPress={() => { void Linking.openSettings().catch(() => {
@@ -209,15 +163,16 @@ export function HomeScreen() {
             <Body>{needsNotificationSettings ? 'Open notification settings' : 'Open microphone settings'}</Body>
           </Pressable>
         ) : null}
-        {importError ? <Body accessibilityRole="alert" style={styles.audioError}>{importError}</Body> : null}
-        {queueError ? <Body accessibilityRole="alert" style={styles.audioError}>{queueError}</Body> : null}
-        {pendingRecordings.length > 0 ? (
+        {importError ? <Body accessibilityRole="alert" style={[styles.audioError, active && styles.bright]}>{importError}</Body> : null}
+        {queueError ? <Body accessibilityRole="alert" style={[styles.audioError, active && styles.bright]}>{queueError}</Body> : null}
+        {!active && pendingRecordings.length > 0 ? (
           <View style={styles.pending}>
             <Body style={styles.pendingHint} accessibilityLiveRegion="polite">
               {pendingRecordings.some(row => row.discardRequested) ? 'Recordings awaiting upload or deletion.' :
                 `${pendingRecordings.length} ${pendingRecordings.length === 1 ? 'recording' : 'recordings'} saved on this device.`}
-              {'\n'}{needsAIConsent ? 'AI analysis is paused until you allow sharing with OpenAI.'
-                : 'Uploads automatically when Mirra is open and connected. You can keep recording.'}
+            </Body>
+            <Body style={styles.meta}>{needsAIConsent ? 'AI analysis is paused until you allow sharing with OpenAI.'
+                : pendingRecordings.every(r => r.rejected || r.discardRequested) ? '' : 'Keep Mirra open to upload when connected.'}
             </Body>
             {needsAIConsent ? (
               <Pressable accessibilityRole="button" onPress={resumeUploads} style={styles.recoveryButton}>
@@ -232,55 +187,44 @@ export function HomeScreen() {
                   {'\n'}{recording.discardRequested ? 'Waiting for deletion confirmation' :
                     uploadingId === recording.id ? uploadMessage : recording.error || 'Waiting to upload'}
                 </Body>
+                <View style={styles.actions}>
                 {recording.error && !recording.rejected && !recording.discardRequested && !needsAIConsent && !uploadingId ? (
                   <Pressable accessibilityRole="button" onPress={() => retryUpload(recording.id)} style={styles.recoveryButton}>
-                    <Body>Retry upload</Body>
+                    <Body style={styles.link}>Retry upload</Body>
                   </Pressable>
                 ) : null}
                 {!recording.discardRequested ? <Pressable accessibilityRole="button" accessibilityLabel="Discard saved recording"
                   onPress={() => confirmDiscard(recording)} style={styles.recoveryButton}>
-                  <Body>Discard recording</Body>
+                  <Body style={{ color: colors.coral }}>Discard recording</Body>
                 </Pressable> : null}
+                </View>
               </View>
             ))}
           </View>
         ) : null}
+        </View>
       </View>
-
-      {latest && !busy ? (
-        <Pressable accessibilityRole="button" accessibilityLabel="Open latest debrief"
-          onPress={() => router.push({ pathname: '/conversation', params: { id: latest.id } })}
-          style={[styles.goalCard, styles.latestCard]}>
-          <View style={{ flex: 1, gap: 6 }}>
-            <Eyebrow>Latest debrief</Eyebrow>
-            <Serif style={styles.recentTitle} numberOfLines={2}>{latest.title}</Serif>
-            <Body style={styles.latestNote} numberOfLines={3}>{latest.note}</Body>
-            <Body style={styles.recentMeta}>{latest.when} · {latest.duration}</Body>
+      {!active && <>
+        <View style={styles.section}>
+          <View style={styles.sectionHead}>
+            <Serif accessibilityRole="header" style={styles.heading}>Conversations</Serif>
+            <Pressable accessibilityRole="button" onPress={() => router.navigate('/insights')} style={styles.find}>
+              <Body style={styles.link}>By week</Body><Icon.chevron color={colors.terracotta} />
+            </Pressable>
           </View>
-          <Icon.chevron color={colors.terracotta} />
-        </Pressable>
-      ) : null}
-
-      <Pressable accessibilityRole="button" accessibilityLabel="Change your conversation goal"
-        onPress={() => router.push({ pathname: '/profile', params: { panel: 'goal' } })}
-        style={styles.goalCard}>
-        <View style={{ flex: 1, gap: 5 }}>
-          <Eyebrow>Your focus</Eyebrow>
-          <Body>{settingsLoading ? 'Loading your goal…' : settingsError ? 'View your goal in settings' : coachingGoalLabel(settings.coachingGoal)}</Body>
-          <Body style={{ color: colors.muted, fontSize: 12 }}>Choose once. Your suggestions follow.</Body>
-        </View>
-        <Icon.chevron color={colors.muted} />
-      </Pressable>
-
-      {/* Recent */}
-      <View style={styles.recentSection}>
-        <View style={styles.recentHead}>
-          <Eyebrow>Recent conversations</Eyebrow>
-          <Body accessibilityLiveRegion="polite" style={styles.recentCount}>
-            {loading ? 'Loading' : error ? 'Unavailable' : `${listItems.length}${hasMore ? "+" : ""} saved`}
-          </Body>
-        </View>
-        <View style={{ marginTop: 6 }}>
+          {latest && (
+            <Pressable accessibilityRole="button" accessibilityLabel="Open latest debrief" accessibilityHint={latest.title}
+              onPress={() => router.push({ pathname: '/conversation', params: { id: latest.id } })}
+              style={({ pressed }) => [styles.latest, pressed && { opacity: .78 }]}>
+              <View style={styles.latestHead}>
+                <Mark color={colors.sage} size={20} /><Eyebrow style={{ color: colors.sage }}>Latest debrief</Eyebrow>
+                <View style={{ flex: 1 }} /><Icon.chevron size={18} color={colors.sage} />
+              </View>
+              <Serif style={styles.recentTitle} numberOfLines={2}>{latest.title}</Serif>
+              <Body style={styles.recentMeta}>{latest.when} · {latest.duration}</Body>
+              {!!latest.note && <Body style={styles.note} numberOfLines={4}>{latest.note}</Body>}
+            </Pressable>
+          )}
           {error ? (
             <View>
               <Body accessibilityRole="alert" style={styles.pendingHint}>{error} You can still record offline.</Body>
@@ -289,11 +233,11 @@ export function HomeScreen() {
               </Pressable>
             </View>
           ) : null}
-          {listItems.map((r, i) => (
+          {older.map((r, i) => (
             <RecentRow
               key={String(r.id)}
               item={r}
-              isLast={i === listItems.length - 1}
+              isLast={i === older.length - 1}
               onPress={() => router.push({ pathname: '/conversation', params: { id: String(r.id) } })}
             />
           ))}
@@ -302,53 +246,66 @@ export function HomeScreen() {
               <Body style={{ color: colors.terracotta }}>{loadingMore ? 'Loading…' : pageError ? 'Retry older conversations' : 'Show older conversations'}</Body>
             </Pressable>
           ) : null}
-          {!loading && !error && listItems.length === 0 && (
-            <SerifItalic style={styles.emptyRecent}>No conversations yet.</SerifItalic>
-          )}
+          {!latest && !error && <View style={styles.empty}>
+            <Body accessibilityLiveRegion="polite" style={styles.pendingHint}>{loading ? 'Loading conversations…' : 'Your first debrief will appear here.'}</Body>
+            {!loading && <Body style={styles.meta}>Record or import audio to find a pattern and one thing to try next.</Body>}
+          </View>}
+          <Pressable accessibilityRole="button" accessibilityLabel="Change your conversation goal"
+            onPress={() => router.push({ pathname: '/profile', params: { panel: 'goal' } })} style={styles.goal}>
+            <View style={{ flex: 1, gap: 5 }}>
+              <Eyebrow>Your focus</Eyebrow>
+              <Body style={styles.pendingHint}>{settingsLoading ? 'Loading your goal…' : settingsError ? 'View your goal in settings' : coachingGoalLabel(settings.coachingGoal)}</Body>
+            </View>
+            <Icon.chevron color={colors.muted} />
+          </Pressable>
+          <Body style={styles.meta}>Up to 24 hours per conversation · 2 GiB per file</Body>
         </View>
-      </View>
+      </>}
     </Screen>
   );
 }
 
 const styles = StyleSheet.create({
-  goalCard: { marginHorizontal: 22, marginBottom: 24, padding: 18, borderWidth: 1, borderColor: colors.hairline, borderRadius: 18, flexDirection: 'row', alignItems: 'center', gap: 12 },
-  pendingItem: { borderTopWidth: 1, borderTopColor: colors.hairline, paddingTop: 12, width: '100%' },
-  header: { paddingHorizontal: 24, flexDirection: 'row', alignItems: 'flex-start', justifyContent: 'space-between', gap: 12 },
-  greetingTitle: { fontSize: 34, lineHeight: 36, marginTop: 8, color: colors.ink },
-  latestCard: { backgroundColor: colors.card, marginBottom: 12 },
-  latestNote: { fontSize: 14, lineHeight: 20, color: colors.ink2 },
-  recordingHint: { color: colors.terracotta },
-  importBtn: {
-    marginTop: 2, width: 44, height: 44, borderRadius: 22,
-    alignItems: 'center', justifyContent: 'center',
-    backgroundColor: colors.card, borderWidth: 1, borderColor: colors.hairline,
-  },
-  importBtnDisabled: { opacity: 0.6 },
-  hero: { marginTop: 28, marginBottom: 18, alignItems: 'center', gap: 16 },
-  saveLabel: { fontFamily: fonts.bodySemibold, color: '#fff', fontSize: 18 },
-  recordBtn: {
-    alignItems: 'center', justifyContent: 'center', overflow: 'hidden',
-    shadowColor: '#BA7253', shadowOffset: { width: 0, height: 14 }, shadowOpacity: 0.3, shadowRadius: 32, elevation: 12,
-  },
-  recordBtnActive: { shadowOpacity: 0.42, transform: [{ scale: 0.98 }] },
-  recordBtnDisabled: { opacity: 0.72 },
-  micIcon: { zIndex: 2, elevation: 2 },
-  stopIcon: { zIndex: 2, width: 42, height: 42, borderRadius: 12, backgroundColor: '#fff' },
-  consentHint: { fontSize: 12, lineHeight: 18, color: colors.ink2, textAlign: 'center', maxWidth: 280 },
-  heroHint: { marginTop: 18, textAlign: 'center', paddingHorizontal: 24, fontSize: 12.5, color: colors.muted, letterSpacing: 0.7, textTransform: 'uppercase', fontFamily: fonts.bodyMedium },
-  recentSection: { paddingHorizontal: 24, paddingTop: 20 },
-  recentHead: { flexDirection: 'row', alignItems: 'baseline', justifyContent: 'space-between', marginBottom: 4 },
-  recentCount: { fontSize: 11.5, color: colors.muted },
+  header: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', paddingHorizontal: 21 },
+  tools: { flexDirection: 'row', alignItems: 'center', gap: 6 },
+  search: { width: 44, height: 44, alignItems: 'center', justifyContent: 'center' },
+  importBtn: { minHeight: 44, paddingHorizontal: 13, borderRadius: 24, flexDirection: 'row', alignItems: 'center', gap: 7, borderWidth: 1, borderColor: '#E7D5C3' },
+  importLabel: { color: colors.terracotta, fontFamily: fonts.bodySemibold, fontSize: 14 },
+  importBtnDisabled: { opacity: 0.55 },
+  intro: { paddingHorizontal: 22, marginTop: 22 },
+  greeting: { fontSize: 42, lineHeight: 50, letterSpacing: -.8 },
+  live: { alignItems: 'center', paddingHorizontal: 18, gap: 6 },
+  liveLabel: { color: colors.sun, fontFamily: fonts.bodySemibold, fontSize: 16, textAlign: 'center' },
+  timer: { fontSize: 60, fontVariant: ['tabular-nums'], letterSpacing: -2, color: colors.paper, fontFamily: fonts.bodyMedium },
+  bright: { color: colors.paper },
+  darkAlerts: { paddingBottom: 32 },
+  hero: { alignItems: 'center', marginTop: -58 },
+  trigger: { alignItems: 'center', paddingHorizontal: 24 },
+  rim: { borderRadius: 64, borderWidth: 6, borderColor: colors.paper },
+  button: { width: 103, height: 103, borderRadius: 52, alignItems: 'center', justifyContent: 'center', backgroundColor: '#CA4924' },
+  save: { color: '#fff', fontSize: 18, fontFamily: fonts.bodySemibold },
+  stop: { width: 33, height: 33, backgroundColor: '#fff', borderRadius: 7 },
+  action: { fontFamily: fonts.bodySemibold, fontSize: 19, marginTop: 9, textAlign: 'center', letterSpacing: -.5 },
+  hint: { fontSize: 13, lineHeight: 19, color: colors.muted, paddingHorizontal: 22, textAlign: 'center', maxWidth: 370, marginTop: 6 },
+  section: { paddingHorizontal: 21, marginTop: 17 },
+  sectionHead: { flexDirection: 'row', flexWrap: 'wrap', justifyContent: 'space-between', alignItems: 'center', marginBottom: 7 },
+  find: { flexDirection: 'row', alignItems: 'center', minHeight: 44, gap: 2 },
+  link: { fontFamily: fonts.bodySemibold, fontSize: 14, color: colors.terracotta },
+  heading: { fontSize: 30, lineHeight: 38 },
+  latest: { backgroundColor: colors.mist, borderRadius: 21, padding: 18 },
+  latestHead: { flexDirection: 'row', alignItems: 'center', gap: 8, marginBottom: 8 },
+  recentTitle: { fontSize: 26, lineHeight: 32 },
+  recentMeta: { fontSize: 13, color: colors.muted, lineHeight: 20, marginTop: 2, fontVariant: ['tabular-nums'] },
+  note: { fontSize: 15, lineHeight: 22, color: colors.ink2, marginTop: 10 },
   recentRow: { flexDirection: 'row', alignItems: 'center', gap: 12, paddingVertical: 14 },
-  rowBorder: { borderBottomWidth: 1, borderBottomColor: colors.hairline2 },
-  dot: { width: 8, height: 8, borderRadius: 4 },
-  recentTitle: { fontSize: 19, lineHeight: 21, color: colors.ink },
-  recentMeta: { fontSize: 11.5, color: colors.muted, marginTop: 4, letterSpacing: 0.2 },
-  recentNote: { fontSize: 13, color: colors.muted },
-  emptyRecent: { textAlign: 'center', paddingVertical: 34, color: colors.muted, fontSize: 13, lineHeight: 20 },
-  audioError: { textAlign: 'center', paddingHorizontal: 24, color: colors.coral, fontSize: 13, lineHeight: 19 },
-  pending: { padding: 16, marginHorizontal: 24, borderRadius: 16, backgroundColor: colors.card, alignSelf: 'stretch' },
-  pendingHint: { fontSize: 13, lineHeight: 19, textAlign: 'center', color: colors.muted },
+  rowBorder: { borderBottomWidth: 1, borderBottomColor: colors.hairline },
+  empty: { backgroundColor: colors.mist, padding: 18, borderRadius: 18 },
+  goal: { marginVertical: 16, paddingVertical: 12, flexDirection: 'row', alignItems: 'center', gap: 12 },
+  audioError: { textAlign: 'center', paddingHorizontal: 24, color: colors.coral, fontSize: 15, lineHeight: 21, marginTop: 12 },
+  pending: { marginHorizontal: 21, marginTop: 16, backgroundColor: colors.card, borderWidth: 1, borderColor: colors.hairline, padding: 16, borderRadius: 18, gap: 6 },
+  pendingItem: { borderTopWidth: 1, borderTopColor: colors.hairline, paddingTop: 12, marginTop: 6 },
+  pendingHint: { fontSize: 15, lineHeight: 22, fontFamily: fonts.bodyMedium },
+  actions: { flexDirection: 'row', flexWrap: 'wrap', justifyContent: 'space-between', gap: 12 },
+  meta: { fontSize: 13, lineHeight: 20, color: colors.muted, marginTop: 4 },
   recoveryButton: { minHeight: 44, alignItems: 'center', justifyContent: 'center' },
 });
