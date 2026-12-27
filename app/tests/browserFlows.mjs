@@ -219,9 +219,9 @@ try {
   await click('Start recording');
   await button('Stop recording').waitFor();
   assert.ok(await page.evaluate(() => window.micRequests > 0));
-  await waitText(/^0:0[1-9]$/); // Verify the mounted foreground clock and a nonempty sample.
+  await waitText(/^0:0[1-9] · tap to stop$/i); // Verify the mounted foreground clock and a nonempty sample.
   await page.getByRole('tab', { name: 'Insights' }).click();
-  await click('Return to recorder');
+  await click('Recording. Return to recorder');
   await button('Stop recording').waitFor();
   await page.getByRole('tab', { name: 'Insights' }).click();
   const uploadFailed = page.waitForRequest(request => request.url() === backend + '/recordings');
@@ -295,13 +295,13 @@ try {
   await page.getByRole('tab', { name: 'Progress' }).click();
   await page.getByRole('tab', { name: 'Record', exact: true }).click();
   await button('Start recording').waitFor();
-  assert.equal(await page.getByText('Tap to record', { exact: true }).count(), 1, 'The original Home is reused');
+  assert.equal(await page.getByText(/^Tap to record · works offline$/i).count(), 1, 'The original Home is reused');
   offline = true;
   const previous = bytes;
   await click('Start recording');
   await button('Stop recording').waitFor();
-  await waitText(/^0:0[1-9]$/);
-  assert.equal(await page.getByText(/^0:0[1-9]$/).count(), 1, 'Only the focused screen renders a clock');
+  await waitText(/^0:0[1-9] · tap to stop$/i);
+  assert.equal(await page.getByText(/^0:0[1-9] · tap to stop$/i).count(), 1, 'Only the focused screen renders a clock');
   const failedAgain = page.waitForRequest(request => request.url() === backend + '/recordings');
   await click('Stop recording');
   await failedAgain;
@@ -320,6 +320,12 @@ try {
   assert.equal(bytes, previous);
 
   await page.getByRole('tab', { name: 'Progress' }).click();
+  await waitText(/Talk through this week/);
+  await click('This week');
+  const previousWeeks = page.getByRole('button', { name: 'Jun 29 - Jul 5', exact: true });
+  await previousWeeks.nth(1).click();
+  await waitText(/Talk through the week of Jun 29/);
+  await click('Next week');
   await waitText(/Talk through this week/);
   await click('Previous week');
   await waitText(/Talk through the week of Jun 29/);

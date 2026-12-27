@@ -13,13 +13,13 @@ export function RecordingBar() {
   const focused = useIsFocused();
   const segments = useSegments();
   if (!focused || (!isRecording && !hasUnsavedRecording && !isSavingRecording)) return null;
-  const status = isSavingRecording ? 'Saving on this device…' : hasUnsavedRecording ? 'Recording unsaved'
-    : isRecordingPaused ? 'Microphone interrupted' : <>Recording · <RecordingTime /></>;
+  const notice = isSavingRecording ? 'Saving on this device…' : hasUnsavedRecording ? 'Recording unsaved'
+    : isRecordingPaused ? 'Microphone interrupted' : null;
   return (
     <View style={styles.bar}>
-      <Pressable accessibilityRole="button" accessibilityLabel="Return to recorder" accessibilityHint="Opens the full recording controls"
+      <Pressable accessibilityRole="button" accessibilityLabel={(notice ?? 'Recording') + '. Return to recorder'} accessibilityHint="Opens the full recording controls"
         style={styles.returnButton} onPress={() => segments[0] === '(tabs)' ? router.navigate('/') : router.dismissTo('/')}>
-        <Body style={styles.status}>{status}</Body>
+        <Body style={styles.status}>{notice ?? <>Recording · <RecordingTime /></>}</Body>
         <Body style={styles.open}>Open recorder</Body>
       </Pressable>
       {!isSavingRecording ? (
@@ -32,10 +32,10 @@ export function RecordingBar() {
 }
 
 const styles = StyleSheet.create({
-  bar: { backgroundColor: colors.night, paddingHorizontal: 18, flexDirection: 'row', gap: 10, alignItems: 'center', minHeight: 48 },
+  bar: { backgroundColor: colors.terracotta, paddingHorizontal: 18, flexDirection: 'row', gap: 10, alignItems: 'center', minHeight: 48 },
   returnButton: { flex: 1, minHeight: 56, paddingVertical: 7, justifyContent: 'center', gap: 2 },
-  open: { fontSize: 12, color: '#CFDBD6' },
-  status: { color: colors.paper, fontSize: 14, lineHeight: 20, fontVariant: ['tabular-nums'] },
+  open: { fontSize: 12, color: colors.paper },
+  status: { color: '#fff', fontSize: 14, lineHeight: 20, fontVariant: ['tabular-nums'] },
   action: { minHeight: 44, maxWidth: '50%', justifyContent: 'center', paddingHorizontal: 6 },
-  label: { color: colors.sun, fontFamily: fonts.bodySemibold, fontSize: 14, textDecorationLine: 'underline' },
+  label: { color: '#fff', fontFamily: fonts.bodySemibold, fontSize: 14, textDecorationLine: 'underline' },
 });

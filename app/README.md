@@ -52,7 +52,7 @@ src/
 
 ## Design and conversation memory
 
-A static SVG in `Dawn.tsx` changes between the daytime and recording states. Only the focused timer label updates. The bottom tabs reserve their own space. Weekly views have earlier and later controls plus a date picker for weeks with saved data.
+The circular microphone switches to a stop button during recording. Only the focused timer label updates. The bottom tabs reserve their own space. Weekly views have earlier and later controls plus a date picker for weeks with saved data.
 
 Open the magnifying glass on Record or **Search all conversations** in Insights. The search matches words in any order, ignoring case. It searches saved titles, observations, patterns, next steps and available transcripts. Punctuation is literal. Filter by source and date saved. Open a transcript result to see the matching passage, then use **Read in context** for its page. Search needs a connection. Unsynced recordings, deleted conversations and unsaved transcripts have no searchable text.
 

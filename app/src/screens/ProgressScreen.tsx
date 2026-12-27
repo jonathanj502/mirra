@@ -145,7 +145,6 @@ export function ProgressScreen() {
 
   return (
     <Screen topOffset={50} error={error} onRefresh={refresh} refreshing={loading}>
-      <Serif accessibilityRole="header" style={styles.pageTitle}>Progress</Serif>
       {usingBackendWeeks && <WeekPaginator weeks={weeks} idx={weekIdx} onChange={setWeekIdx} />}
       {!hasConversations ? (
         <View style={styles.titleBlock}>
@@ -159,7 +158,7 @@ export function ProgressScreen() {
         </View>
       ) : <>
       <View style={styles.titleBlock}>
-        <Serif style={styles.bigTitle}>{w.title[0]} <SerifItalic>{w.title[1]}</SerifItalic></Serif>
+        <Serif accessibilityRole="header" style={styles.bigTitle}>{w.title[0]}{'\n'}<SerifItalic style={styles.bigTitle}>{w.title[1]}</SerifItalic></Serif>
         {backendWeek?.wins[0] && <Body style={styles.intro}>{backendWeek.wins[0]}</Body>}
         {backendWeek && hasConversations ? (
           <ReflectCTA subject={reflectSubject} onPress={() => router.push({
@@ -173,10 +172,10 @@ export function ProgressScreen() {
         <Card>
           <View style={styles.dailyHead}>
             <View style={{ maxWidth: '100%', flexShrink: 1 }}>
-              <Eyebrow>Daily minutes</Eyebrow>
+              <Eyebrow>Minutes recorded each day</Eyebrow>
               <View style={styles.dailyAvgRow}>
-                <Body style={styles.dailyAvg}>{avgMin}</Body>
-                <Body style={styles.dailyAvgUnit}>min per active day</Body>
+                <Serif style={styles.dailyAvg}>{avgMin}</Serif>
+                <Body style={styles.dailyAvgUnit}>min avg / active day</Body>
               </View>
             </View>
             {totalDelta != null && (
@@ -335,14 +334,13 @@ function InsightLine({ accent, children }: { accent: string; children: React.Rea
 }
 
 const styles = StyleSheet.create({
-  pageTitle: { marginHorizontal: 21, marginTop: 14, marginBottom: 12, fontSize: 39, lineHeight: 46 },
   titleBlock: { paddingHorizontal: 22, paddingTop: 20 },
-  bigTitle: { fontSize: 30, lineHeight: 37, color: colors.ink },
-  intro: { fontSize: 15, color: colors.ink2, marginTop: 6, marginBottom: 6, lineHeight: 23 },
+  bigTitle: { fontSize: 30, lineHeight: 32, color: colors.ink },
+  intro: { fontSize: 13, color: colors.ink2, marginTop: 12, lineHeight: 20, maxWidth: 320 },
   section: { paddingHorizontal: 18, paddingTop: 18 },
   dailyHead: { flexDirection: 'row', flexWrap: 'wrap', gap: 8, justifyContent: 'space-between', alignItems: 'flex-start', marginBottom: 12 },
   dailyAvgRow: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'baseline', gap: 8, marginTop: 6 },
-  dailyAvg: { fontSize: 24, fontFamily: fonts.bodyMedium, lineHeight: 30, color: colors.ink },
+  dailyAvg: { fontSize: 28, lineHeight: 28, color: colors.ink },
   dailyAvgUnit: { fontSize: 11, color: colors.muted, letterSpacing: 0.6, textTransform: 'uppercase' },
   dailyDelta: { fontSize: 13, fontFamily: fonts.bodySemibold },
   dailyDeltaSub: { fontSize: 10, color: colors.muted, letterSpacing: 0.3, marginTop: 2 },

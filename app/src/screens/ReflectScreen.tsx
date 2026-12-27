@@ -212,12 +212,11 @@ export function ReflectScreen() {
         {thinking && <TypingIndicator />}
         {!thinking && !failedMessage && messages.length === SEED_MESSAGES.length && !input && (
           <View style={styles.startersWrap}>
-            <Eyebrow>Start a reflection</Eyebrow>
+            <Eyebrow style={{ width: '100%' }}>Start a reflection</Eyebrow>
             {(weekKey ? WEEK_PROMPTS : STARTER_PROMPTS).map(prompt => (
               <Pressable accessibilityRole="button" key={prompt} onPress={() => send(prompt)}
                 style={({ pressed }) => [styles.starter, pressed && { opacity: 0.7 }]}>
                 <Body style={styles.starterText}>{prompt}</Body>
-                <Icon.chevron color={colors.sage} />
               </Pressable>
             ))}
           </View>
@@ -254,19 +253,19 @@ const styles = StyleSheet.create({
   failedAction: { minHeight: 44, justifyContent: 'center', paddingHorizontal: 8 },
   root: { flex: 1, backgroundColor: colors.paper },
   header: { paddingHorizontal: 18, paddingBottom: 6, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' },
-  headerName: { fontSize: 26, lineHeight: 30, color: colors.ink },
+  headerName: { fontSize: 18, lineHeight: 18, color: colors.ink },
   messages: { padding: 16, paddingTop: 14 },
   bubbleRow: { flexDirection: 'row', marginBottom: 10 },
-  bubbleYou: { maxWidth: '88%', backgroundColor: colors.grove, paddingVertical: 11, paddingHorizontal: 14, borderRadius: 18, borderBottomRightRadius: 4 },
-  bubbleAi: { maxWidth: '88%', backgroundColor: colors.card, paddingVertical: 11, paddingHorizontal: 14, borderRadius: 18, borderBottomLeftRadius: 4, ...{ shadowColor: '#2A2520', shadowOffset: { width: 0, height: 1 }, shadowOpacity: 0.04, shadowRadius: 2, elevation: 1 } },
-  bubbleText: { fontSize: 16, lineHeight: 24 },
+  bubbleYou: { maxWidth: '78%', backgroundColor: colors.terracotta, paddingVertical: 11, paddingHorizontal: 14, borderRadius: 18, borderBottomRightRadius: 4 },
+  bubbleAi: { maxWidth: '78%', backgroundColor: colors.card, paddingVertical: 11, paddingHorizontal: 14, borderRadius: 18, borderBottomLeftRadius: 4, ...{ shadowColor: '#2A2520', shadowOffset: { width: 0, height: 1 }, shadowOpacity: 0.04, shadowRadius: 2, elevation: 1 } },
+  bubbleText: { fontSize: 14, lineHeight: 21 },
   typingBubble: { backgroundColor: colors.card, paddingVertical: 14, paddingHorizontal: 16, borderRadius: 18, borderBottomLeftRadius: 4, flexDirection: 'row', gap: 4, alignItems: 'center' },
   contextPill: { flexDirection: 'row', alignItems: 'center', gap: 10, paddingVertical: 10, paddingHorizontal: 14, backgroundColor: 'rgba(208,136,102,0.10)', borderRadius: 14, marginBottom: 14 },
   contextLabel: { fontSize: 10, color: colors.muted, letterSpacing: 1, textTransform: 'uppercase' },
-  contextSubject: { fontSize: 22, color: colors.ink, marginTop: 3, lineHeight: 27 },
-  startersWrap: { gap: 8, paddingVertical: 16 },
-  starter: { minHeight: 50, flexDirection: 'row', alignItems: 'center', gap: 10, backgroundColor: colors.mist, paddingVertical: 12, paddingHorizontal: 16, borderRadius: 16 },
-  starterText: { flex: 1, fontSize: 15, lineHeight: 22, color: colors.grove },
+  contextSubject: { fontSize: 15, color: colors.ink, marginTop: 2, lineHeight: 17 },
+  startersWrap: { flexDirection: 'row', flexWrap: 'wrap', gap: 8, paddingVertical: 16 },
+  starter: { minHeight: 44, maxWidth: '100%', justifyContent: 'center', borderWidth: 1, borderColor: colors.hairline, backgroundColor: colors.card, paddingVertical: 8, paddingHorizontal: 14, borderRadius: 24 },
+  starterText: { fontSize: 13, lineHeight: 20, color: colors.ink2 },
   inputBar: { paddingHorizontal: 14, paddingTop: 10 },
   inputWrap: { flexDirection: 'row', alignItems: 'center', backgroundColor: colors.card, borderRadius: 22, paddingLeft: 16, paddingRight: 6, ...{ shadowColor: '#2A2520', shadowOffset: { width: 0, height: 1 }, shadowOpacity: 0.04, shadowRadius: 2, elevation: 1 } },
   input: { flex: 1, minWidth: 0, fontFamily: fonts.body, fontSize: 16, paddingVertical: 16, color: colors.ink },

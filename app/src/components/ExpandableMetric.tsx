@@ -6,7 +6,7 @@ import {
 } from 'react-native';
 import Svg, { Circle, Rect, Path, Line, Polygon } from 'react-native-svg';
 import { Card } from './ui';
-import { Body, Eyebrow } from './Typography';
+import { Body, Serif, Eyebrow } from './Typography';
 import { Icon } from './Icon';
 import { colors, fonts } from '@/theme/tokens';
 
@@ -95,12 +95,12 @@ export function ExpandableMetric({
 
   return (
     <Card style={styles.card}>
-      <Pressable accessibilityRole="button" accessibilityState={{ expanded: open }} aria-expanded={open} onPress={toggle} style={({ pressed }) => [styles.header, pressed && { backgroundColor: colors.mist }]}>
+      <Pressable accessibilityRole="button" accessibilityState={{ expanded: open }} aria-expanded={open} onPress={toggle} style={({ pressed }) => [styles.header, pressed && { backgroundColor: colors.card2 }]}>
         <ChartGlyph kind={chartKind} color={accent} />
         <View style={styles.headerMid}>
           <Eyebrow>{eyebrow}</Eyebrow>
           <View style={styles.valueRow}>
-            <Body style={[styles.value, { color: accent }]}>{value}</Body>
+            <Serif style={[styles.value, { color: accent }]}>{value}</Serif>
             {unit ? <Body style={styles.unit}>{unit}</Body> : null}
             {delta ? (
               <Body style={[styles.delta, { color: deltaColor }]}>
@@ -108,7 +108,7 @@ export function ExpandableMetric({
               </Body>
             ) : null}
           </View>
-          {summary && !open ? <Body style={styles.summary}>{summary}</Body> : null}
+          {summary && !open ? <Serif style={styles.summary}>{summary}</Serif> : null}
         </View>
         <View style={{ transform: [{ rotate: open ? '90deg' : '0deg' }] }}>
           <Icon.chevron color="rgba(42,37,32,0.4)" />
@@ -117,7 +117,7 @@ export function ExpandableMetric({
       {open ? (
         <View style={styles.body}>
           <View style={styles.bodyInner}>{children}</View>
-          {blurb ? <Body style={styles.blurb}>{blurb}</Body> : null}
+          {blurb ? <Serif style={styles.blurb}>{blurb}</Serif> : null}
         </View>
       ) : null}
     </Card>
@@ -133,8 +133,8 @@ const styles = StyleSheet.create({
   value: { fontSize: 24, lineHeight: 32 },
   unit: { fontSize: 11, color: colors.muted, letterSpacing: 0.6, textTransform: 'uppercase' },
   delta: { fontSize: 11, fontFamily: fonts.bodySemibold, marginLeft: 'auto', letterSpacing: 0.2 },
-  summary: { fontSize: 14, color: colors.ink2, marginTop: 6, lineHeight: 21 },
+  summary: { fontSize: 18, color: colors.ink2, marginTop: 6, lineHeight: 26 },
   body: { paddingHorizontal: 18, paddingBottom: 18, paddingTop: 4 },
   bodyInner: { borderTopWidth: 1, borderTopColor: colors.hairline, borderStyle: 'dashed', paddingTop: 14 },
-  blurb: { fontSize: 15, color: colors.ink2, lineHeight: 23, marginTop: 16 },
+  blurb: { fontSize: 18, color: colors.ink2, lineHeight: 26, marginTop: 16 },
 });

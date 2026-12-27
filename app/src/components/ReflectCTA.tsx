@@ -24,7 +24,7 @@ export function ReflectCTA({
         </Serif>
         <Body style={styles.sub}>Talk through {subject}</Body>
       </View>
-      <Icon.chevron color={colors.paper} />
+      <Icon.chevron color={colors.muted} />
     </Pressable>
   );
 }
@@ -37,16 +37,16 @@ const styles = StyleSheet.create({
     marginTop: 10,
     paddingVertical: 12,
     paddingHorizontal: 14,
-    backgroundColor: colors.grove,
+    backgroundColor: 'rgba(208,136,102,0.10)',
     borderWidth: 1,
     borderColor: 'rgba(208,136,102,0.25)',
-    borderRadius: 18,
+    borderRadius: 14,
   },
   iconCircle: {
     width: 32, height: 32, borderRadius: 16,
-    backgroundColor: '#B74422',
+    backgroundColor: colors.terracotta,
     alignItems: 'center', justifyContent: 'center',
   },
-  title: { fontSize: 23, color: colors.paper, lineHeight: 28 },
-  sub: { fontSize: 13, lineHeight: 19, color: '#E2EFE7', marginTop: 2 },
+  title: { fontSize: 20, color: colors.ink, lineHeight: 28 },
+  sub: { fontSize: 11.5, color: colors.muted, marginTop: 2 },
 });

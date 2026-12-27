@@ -3,8 +3,6 @@
 // that live outside the Tabs navigator, e.g. the single-conversation screen).
 import React from 'react';
 import { View, ScrollView, StyleSheet, Pressable, RefreshControl } from 'react-native';
-import { useIsFocused } from 'expo-router';
-import { StatusBar } from 'expo-status-bar';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { colors } from '@/theme/tokens';
 import { RecordingBar } from './RecordingBar';
@@ -12,7 +10,6 @@ import { Body } from './Typography';
 
 interface ScreenProps {
   children: React.ReactNode;
-  dark?: boolean;
   topOffset?: number;
   tabBar?: React.ReactNode;
   recordingControls?: boolean;
@@ -21,12 +18,10 @@ interface ScreenProps {
   refreshing?: boolean;
 }
 
-export function Screen({ children, dark = false, topOffset = 50, tabBar, recordingControls = true, error, onRefresh, refreshing = false }: ScreenProps) {
-  const focused = useIsFocused();
+export function Screen({ children, topOffset = 50, tabBar, recordingControls = true, error, onRefresh, refreshing = false }: ScreenProps) {
   const insets = useSafeAreaInsets();
   return (
-    <View style={[styles.root, { paddingTop: insets.top, backgroundColor: dark ? colors.night : colors.paper }]}>
-      {focused && dark && <StatusBar style="light" />}
+    <View style={[styles.root, { paddingTop: insets.top }]}>
       {recordingControls ? <RecordingBar /> : null}
       <ScrollView
         keyboardShouldPersistTaps="handled"

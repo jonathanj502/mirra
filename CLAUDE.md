@@ -179,7 +179,7 @@ Mirra Free includes 5 debriefs per month, configured by `FREE_TIER_CAP`. Mirra P
 
 Search lives at `/search` on the signed-in stack. It covers the owner's saved history beyond the weekly dashboard and the first history page. Transcript links carry numeric code point positions and lengths. Preserve given offsets when working with UTF-16. The focus hook clears excerpts on exit and pauses on lock. A routine token rotation should not trigger another fetch. Coaching requests its display title with `include_transcript=false`.
 
-Home and sign-in use the static vector scene in `Dawn.tsx`. Keep live timers scoped to a focused screen and the foreground. The opaque tab bar reserves layout space. See `docs/RELEASE.md` for physical energy measurements still needed.
+Keep the concentric recording rings static. Only show a timer on the focused screen in the foreground. The floating tabs reserve their own space without live blur. See `docs/RELEASE.md` for physical energy measurements still needed.
 
 ## Conversation goals
 

@@ -9,8 +9,7 @@ import {
   TextInput,
   View,
 } from 'react-native';
-import { Dawn, Wordmark } from '@/components/Dawn';
-import { Body, Serif } from '@/components/Typography';
+import { Body, Eyebrow, Serif } from '@/components/Typography';
 import { colors, fonts } from '@/theme/tokens';
 import { isSupabaseConfigured } from '@/config/env';
 import { useAuth } from '@/auth/AuthContext';
@@ -147,8 +146,7 @@ export function AuthScreen() {
   return (
     <KeyboardAvoidingView style={styles.root} behavior={Platform.OS === 'ios' ? 'padding' : 'height'}>
       <ScrollView contentContainerStyle={styles.content} keyboardShouldPersistTaps="handled" contentInsetAdjustmentBehavior="automatic">
-        <Wordmark />
-        {(signIn || signUp) && <View style={styles.art}><Dawn height={130} /></View>}
+        <Eyebrow>Mirra</Eyebrow>
         <Serif accessibilityRole="header" style={styles.title}>{titles[mode]}</Serif>
         <Body style={styles.copy}>{copy}</Body>
         {!isSupabaseConfigured ? (
@@ -228,8 +226,7 @@ export function AuthScreen() {
 
 const styles = StyleSheet.create({
   root: { flex: 1, backgroundColor: colors.paper },
-  content: { gap: 14, padding: 24, paddingTop: 30, paddingBottom: 56, flexGrow: 1, width: '100%', maxWidth: 460, alignSelf: 'center' },
-  art: { marginHorizontal: -24, marginTop: -10, marginBottom: 4 },
+  content: { gap: 14, padding: 24, paddingVertical: 56, flexGrow: 1, justifyContent: 'center', width: '100%', maxWidth: 460, alignSelf: 'center' },
   link: { minHeight: 44, alignItems: 'center', justifyContent: 'center' },
   linkText: { fontSize: 14, color: colors.terracotta, fontFamily: fonts.bodySemibold },
   title: { fontSize: 36, lineHeight: 44, color: colors.ink },
@@ -242,9 +239,9 @@ const styles = StyleSheet.create({
     gap: 4,
   },
   modeButton: { flex: 1, minHeight: 44, borderRadius: 11, alignItems: 'center', justifyContent: 'center' },
-  modeButtonActive: { backgroundColor: colors.grove },
-  modeText: { fontSize: 15, color: colors.muted, fontFamily: fonts.bodyMedium },
-  modeTextActive: { color: '#fff' },
+  modeButtonActive: { backgroundColor: colors.card },
+  modeText: { fontSize: 13, color: colors.muted, fontFamily: fonts.bodyMedium },
+  modeTextActive: { color: colors.ink },
   passwordRow: { flexDirection: 'row', gap: 10, alignItems: 'center' },
   reveal: { minHeight: 44, minWidth: 44, justifyContent: 'center', alignItems: 'center' },
   input: {

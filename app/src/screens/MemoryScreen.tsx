@@ -7,7 +7,6 @@ import { useMemorySearch } from '@/hooks/useMemorySearch';
 import { Icon } from '@/components/Icon';
 import { Body, Eyebrow, Serif } from '@/components/Typography';
 import { RecordingBar } from '@/components/RecordingBar';
-import { Dawn } from '@/components/Dawn';
 import { colors, fonts } from '@/theme/tokens';
 
 const labels = { title: 'Title', observation: 'Observation', pattern: 'Pattern', next: 'Next step', transcript: 'Transcript' };
@@ -81,7 +80,7 @@ export function MemoryScreen() {
           </Pressable>
           <Serif accessibilityRole="header" style={styles.heading}>Search conversations</Serif>
         </View>
-        <View style={[styles.inputBox, focused && { borderColor: colors.grove }]}>
+        <View style={[styles.inputBox, focused && { borderColor: colors.terracotta }]}>
           <Icon.search color={colors.sage} />
           <TextInput ref={input} style={[styles.input, Platform.OS === 'web' && { outlineWidth: 0, outlineStyle: 'solid', outlineColor: 'transparent' }]}
             onFocus={() => setFocused(true)} onBlur={() => setFocused(false)} placeholder="A name, topic or phrase" placeholderTextColor={colors.muted}
@@ -115,14 +114,13 @@ export function MemoryScreen() {
             </View></>}
           </>}
           ListEmptyComponent={!error && !loading && !paused ? <View style={styles.empty}>
-            {!query && <Dawn height={110} />}
             <Serif style={styles.emptyTitle}>{!query ? 'What do you remember?' : valid ? 'No matching conversations' : 'Try fewer words'}</Serif>
             <Body style={styles.hint}>{!query ? 'Look through titles, observations, coaching tips and saved transcripts. Searches stay out of AI coaching.'
               : valid ? 'Try a shorter phrase or a different spelling. Only saved transcripts can be searched.' : 'Search with up to 12 words.'}</Body>
             {(days || source !== 'all') && <Pressable style={styles.action} onPress={reset} accessibilityRole="button"><Body style={styles.link}>Reset filters</Body></Pressable>}
           </View> : null}
           ListFooterComponent={<View>
-            {loading && <ActivityIndicator style={styles.action} color={colors.grove} />}
+            {loading && <ActivityIndicator style={styles.action} color={colors.terracotta} />}
             {!!error && <Body accessibilityRole="alert" style={styles.hint}>{error}</Body>}
             {!loading && signedIn && (paused || !!error || !!next) && <Pressable accessibilityRole="button" style={styles.action} onPress={items.length ? more : submit}>
               <Body style={styles.link}>{paused ? 'Resume search' : error ? 'Retry search' : 'Show older matches'}</Body>
@@ -143,25 +141,25 @@ const styles = StyleSheet.create({
   frame: { flex: 1, width: '100%', maxWidth: 660, alignSelf: 'center', paddingHorizontal: 18 },
   header: { flexDirection: 'row', alignItems: 'center', marginTop: 10, marginBottom: 16 },
   back: { width: 44, height: 48, alignItems: 'center', justifyContent: 'center', marginLeft: -10 },
-  heading: { fontSize: 33, lineHeight: 40, flex: 1 },
-  inputBox: { flexDirection: 'row', gap: 10, alignItems: 'center', borderWidth: 2, borderColor: '#849990', paddingLeft: 16, paddingRight: 10, borderRadius: 18, backgroundColor: colors.card },
+  heading: { fontSize: 30, lineHeight: 36, flex: 1 },
+  inputBox: { flexDirection: 'row', gap: 10, alignItems: 'center', borderWidth: 2, borderColor: colors.muted, paddingLeft: 16, paddingRight: 10, borderRadius: 18, backgroundColor: colors.card },
   input: { flex: 1, minWidth: 0, minHeight: 54, fontFamily: fonts.body, color: colors.ink, fontSize: 16 },
   clear: { justifyContent: 'center', alignItems: 'center', minHeight: 44, minWidth: 44 },
   filters: { flexDirection: 'row', flexWrap: 'wrap', gap: 6, paddingTop: 12, paddingBottom: 8 },
-  chip: { paddingHorizontal: 13, minWidth: 46, minHeight: 44, backgroundColor: colors.card2, borderRadius: 24, justifyContent: 'center', alignItems: 'center' },
+  chip: { paddingHorizontal: 11, minWidth: 46, minHeight: 44, backgroundColor: colors.card2, borderRadius: 24, justifyContent: 'center', alignItems: 'center' },
   chipText: { fontSize: 14, fontFamily: fonts.bodyMedium },
-  selected: { backgroundColor: colors.grove },
+  selected: { backgroundColor: colors.terracotta },
   row: { flexDirection: 'row', flexWrap: 'wrap', justifyContent: 'space-between', alignItems: 'center', gap: 6 },
   summary: { fontSize: 14, color: colors.muted },
   dateToggle: { flexDirection: 'row', gap: 4, alignItems: 'center', minHeight: 44 },
   link: { fontSize: 14, color: colors.terracotta, fontFamily: fonts.bodySemibold },
   action: { minHeight: 52, justifyContent: 'center', alignItems: 'center', marginVertical: 8 },
-  result: { padding: 18, backgroundColor: colors.card, borderRadius: 20, marginBottom: 12, borderWidth: 1, borderColor: colors.hairline },
+  result: { padding: 18, backgroundColor: colors.card, borderRadius: 18, marginBottom: 12, borderWidth: 1, borderColor: colors.hairline },
   field: { color: colors.sage, letterSpacing: 1.3 },
   date: { color: colors.muted, fontSize: 13 },
-  title: { fontSize: 27, lineHeight: 32, marginTop: 9 },
-  excerpt: { fontSize: 15, lineHeight: 23, marginTop: 7, color: colors.ink2 },
-  highlight: { color: colors.ink, backgroundColor: '#FFDEAF', fontFamily: fonts.bodySemibold },
+  title: { fontSize: 22, lineHeight: 28, marginTop: 9 },
+  excerpt: { fontSize: 14, lineHeight: 21, marginTop: 7, color: colors.ink2 },
+  highlight: { color: colors.ink, backgroundColor: colors.sand, fontFamily: fonts.bodySemibold },
   open: { flexDirection: 'row', alignItems: 'center', gap: 4, marginTop: 14 },
   empty: { alignItems: 'stretch', marginTop: 14 },
   emptyTitle: { textAlign: 'center', fontSize: 29, lineHeight: 36, marginTop: 20 },

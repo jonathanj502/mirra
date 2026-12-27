@@ -3,7 +3,7 @@ import React, { useCallback, useMemo, useRef, useState } from 'react';
 import { Alert, Platform, View, Pressable, StyleSheet, useWindowDimensions } from 'react-native';
 import { useLocalSearchParams, useRouter } from 'expo-router';
 import { Screen } from '@/components/Screen';
-import { Pip } from '@/components/ui';
+import { Card, Pip } from '@/components/ui';
 import { Body, Serif, SerifItalic, Eyebrow } from '@/components/Typography';
 import { Icon } from '@/components/Icon';
 import { FloatingTabBar, TabId } from '@/components/FloatingTabBar';
@@ -260,35 +260,38 @@ export function AnalyticsScreen() {
       </View>
 
       <View style={styles.titleBlock}>
-        <Serif style={styles.bigTitle}>
+        <Serif accessibilityRole="header" style={styles.bigTitle}>
           {title}
         </Serif>
         <Body style={styles.meta}>{meta}</Body>
+        <Body style={{ color: colors.muted, fontSize: 12, lineHeight: 18, marginTop: 10 }}>Mirra estimates which voice is yours from recording volume. Check the speaker labels before relying on these stats.</Body>
       </View>
 
-      {passage != null && <Transcript key={selected.id + passage} debrief={selected} passage={passage} length={length} />}
+      {passage != null && <Transcript key={`${selected.id}:${passage}:${length}`} debrief={selected} passage={passage} length={length} />}
+
+      {/* Warm reflection */}
       <View style={styles.reflectWrap}>
-        <View style={styles.next}>
-          <Eyebrow style={{ color: colors.sage }}>{goalLabel ? 'Try next · ' + goalLabel : 'One thing to try'}</Eyebrow>
-          <Serif style={styles.nextText}>{next}</Serif>
-        </View>
-        <View style={styles.findings}>
-          <Eyebrow>What stood out</Eyebrow>
-          <Body style={styles.reflectText}>{observation}</Body>
-          {!!pattern && <><Eyebrow style={{ marginTop: 16 }}>Watch for</Eyebrow>
-            <Body style={styles.reflectText}>{pattern}</Body></>}
-        </View>
-        <ReflectCTA onPress={() => router.push({ pathname: '/reflect', params: { id: selected.id } })} />
+        <Card tone="card-2" style={{ padding: 18 }}>
+          {goalLabel ? <Body style={{ color: colors.terracotta, fontSize: 12, marginBottom: 12 }}>For your goal: {goalLabel}</Body> : null}
+          <Eyebrow style={{ marginBottom: 8 }}>A few things I noticed</Eyebrow>
+          <Serif style={styles.reflectText}>
+            {observation}
+          </Serif>
+          <Body style={{ color: colors.muted, marginTop: 12 }}>{pattern}</Body>
+          <Eyebrow style={{ marginTop: 18, marginBottom: 6 }}>One thing to try</Eyebrow>
+          <SerifItalic style={[styles.reflectText, { color: colors.terracotta }]}>{next}</SerifItalic>
+          <ReflectCTA subject={title} onPress={() => router.push({ pathname: '/reflect', params: { id: selected.id } })} />
+        </Card>
       </View>
+
       {passage == null && <Transcript key={selected.id} debrief={selected} />}
 
       {/* Patterns */}
       <View style={styles.patterns}>
         <View style={styles.patternsHead}>
-          <Eyebrow>Speaking patterns</Eyebrow>
+          <Eyebrow>Patterns</Eyebrow>
           <Body style={styles.tapHint}>Tap to expand</Body>
         </View>
-        <Body style={styles.explainer}>Mirra estimates your voice from volume. Check speaker labels before relying on these numbers.</Body>
 
         {/* 1. Talk / Listen */}
         <ExpandableMetric
@@ -477,25 +480,21 @@ export function AnalyticsScreen() {
 }
 
 const styles = StyleSheet.create({
+  match: { padding: 16, backgroundColor: colors.card, borderWidth: 1, borderColor: colors.hairline, borderRadius: 18 },
+  marked: { backgroundColor: colors.sand, fontFamily: fonts.bodySemibold },
   header: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', paddingHorizontal: 18, paddingTop: 4 },
   emptyState: { paddingHorizontal: 26, paddingTop: 80, alignItems: 'center' },
   emptyTitle: { color: colors.ink, fontSize: 24, lineHeight: 28, textAlign: 'center' },
   emptyBody: { color: colors.muted, fontSize: 13.5, lineHeight: 20, textAlign: 'center', marginTop: 10, maxWidth: 280 },
-  match: { padding: 16, backgroundColor: colors.card, borderWidth: 1, borderColor: colors.hairline, borderRadius: 18 },
-  marked: { backgroundColor: '#FFDEAF', fontFamily: fonts.bodySemibold },
-  explainer: { fontSize: 13, lineHeight: 20, marginBottom: 12, color: colors.muted },
-  next: { borderRadius: 20, padding: 20, gap: 10, backgroundColor: colors.mist },
-  nextText: { fontSize: 28, lineHeight: 34, color: colors.grove },
-  findings: { paddingHorizontal: 4, marginTop: 20, marginBottom: 8 },
   transcript: { marginHorizontal: 22, marginTop: 10 },
   transcriptText: { color: colors.ink2, fontSize: 15, lineHeight: 24, marginTop: 10 },
   transcriptButton: { minHeight: 44, justifyContent: 'center' },
   transcriptNav: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' },
   titleBlock: { paddingHorizontal: 22, paddingTop: 16, paddingBottom: 6 },
-  bigTitle: { fontSize: 36, lineHeight: 41, color: colors.ink },
-  meta: { fontSize: 13, lineHeight: 20, color: colors.muted, marginTop: 6, letterSpacing: 0.4 },
+  bigTitle: { fontSize: 30, lineHeight: 32, color: colors.ink },
+  meta: { fontSize: 12, color: colors.muted, marginTop: 6, letterSpacing: 0.4 },
   reflectWrap: { paddingHorizontal: 18, paddingTop: 14 },
-  reflectText: { fontSize: 16, lineHeight: 23, color: colors.ink2, marginTop: 6 },
+  reflectText: { fontSize: 17, lineHeight: 23, color: colors.ink },
   patterns: { paddingHorizontal: 18, paddingTop: 18 },
   patternsHead: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'baseline', marginBottom: 10 },
   tapHint: { fontSize: 10.5, color: colors.muted, letterSpacing: 0.6 },

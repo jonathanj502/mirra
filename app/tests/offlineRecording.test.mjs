@@ -173,6 +173,7 @@ test('durable native queue survives restart, isolates accounts, serializes recon
     const uploads = [];
     let offline = true;
     let releaseUpload;
+    let releaseLast;
     let account = 'owner';
     let sessionAccount = 'owner';
     let foreground;
@@ -193,6 +194,7 @@ test('durable native queue survives restart, isolates accounts, serializes recon
           assert.equal(await fs.readFile(audio.uri, 'utf8'), 'actual saved audio bytes');
           if (offline) throw new TypeError('Network request failed');
           if (metadata.recordingId === 'one') await new Promise(r => { releaseUpload = r; });
+          if (metadata.recordingId === 'three') await new Promise(r => { releaseLast = r; });
           return { debrief: { id: metadata.recordingId } };
         } },
       });
@@ -231,9 +233,13 @@ test('durable native queue survives restart, isolates accounts, serializes recon
     await mounted.render().enqueue({ ...(await storage().listPendingRecordings('owner'))[0], id: 'three' });
     assert.equal(mounted.render().pendingRecordings.length, 3, 'New saved clips must appear while an earlier upload is running');
     releaseUpload();
-    await until(() => mounted.render().latestDebrief?.id === 'two');
-    await until(async () => (await storage().listPendingRecordings('owner')).length === 0);
+    // Hold the last acknowledgement so the test never races a manifest deletion.
+    await until(() => releaseLast);
+    assert.equal(mounted.render().latestDebrief?.id, 'two');
+    assert.deepEqual((await storage().listPendingRecordings('owner')).map(row => row.id), ['three']);
+    releaseLast();
     await until(() => mounted.render().latestDebrief?.id === 'three');
+    assert.deepEqual(await storage().listPendingRecordings('owner'), []);
     assert.deepEqual(uploads.slice(-3).map(row => row.metadata.recordingId), ['one', 'two', 'three']);
     assert.equal((await storage().listPendingRecordings('other')).length, 1);
     assert.equal(uploads.at(-1).token, 'refreshed-token');

@@ -1074,12 +1074,12 @@ test('Record screen exposes Settings recovery and explains an interrupted microp
   let opened = 0;
   let fail = false;
   const dialogs = [];
+  const announcements = [];
   let recording = { needsMicrophoneSettings: true, pendingRecordings: [] };
   const { HomeScreen } = load('screens/HomeScreen.tsx', {
-    '@/components/Dawn': {},
-    react: state.react,
+    react: { ...state.react, useEffect: callback => callback() },
     'react-native': { Platform: { OS: 'ios' }, StyleSheet: { create: styles => styles },
-      useWindowDimensions: () => ({ height: 812, fontScale: 1 }),
+      AccessibilityInfo: { announceForAccessibility: text => announcements.push(text) },
       Pressable: 'Pressable', View: 'View', Linking: { async openSettings() {
         opened++; if (fail) throw new Error('Unavailable');
       } }, Alert: { alert: (...args) => dialogs.push(args) } },
@@ -1109,8 +1109,10 @@ test('Record screen exposes Settings recovery and explains an interrupted microp
   await flush();
   assert.match(dialogs[0][1], /allow microphone access/);
   recording = { ...recording, needsMicrophoneSettings: false, isRecording: true, isRecordingPaused: true };
-  assert.equal(settingsButton(render()), undefined);
-  assert.match(JSON.stringify(render()), /Microphone interrupted · tap to stop and save/);
+  const interrupted = render();
+  assert.equal(settingsButton(interrupted), undefined);
+  assert.match(JSON.stringify(interrupted), /Microphone interrupted · tap to stop and save/);
+  assert.deepEqual(announcements, ['Microphone interrupted. Stop to save your recording.']);
 });
 
 
@@ -1323,6 +1325,11 @@ test('recording controls on a different tab stop or retry the same clip without 
   assert.equal(RecordingBar(), null);
   focused = true;
   assert.match(JSON.stringify(RecordingBar()), /Recording · /);
+  assert.equal(RecordingBar().props.children[0].props.accessibilityLabel, 'Recording. Return to recorder');
+  control.isRecordingPaused = true;
+  assert.equal(RecordingBar().props.children[0].props.accessibilityLabel, 'Microphone interrupted. Return to recorder');
+  assert.doesNotMatch(JSON.stringify(RecordingBar()), /RecordingTime/);
+  control.isRecordingPaused = false;
   RecordingBar().props.children[1].props.onPress();
   assert.equal(stops, 1);
   control.isRecording = false;

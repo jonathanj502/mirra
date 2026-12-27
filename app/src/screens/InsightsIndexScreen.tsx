@@ -19,7 +19,7 @@ function ConvRow({ item, isLast, onPress }: { item: ConvListItem; isLast: boolea
         <Body style={styles.meta}>
           {item.when} · {item.duration}
         </Body>
-        {!!item.note && <Body style={styles.note}>{item.note}</Body>}
+        {!!item.note && <Serif style={styles.note}>{item.note}</Serif>}
       </View>
       <Icon.chevron color="rgba(42,37,32,0.35)" />
     </Pressable>
@@ -47,18 +47,30 @@ export function InsightsIndexScreen() {
 
   return (
     <Screen topOffset={50} error={error} onRefresh={refresh} refreshing={loading}>
-      <View style={styles.titleBlock}>
-        <Serif accessibilityRole="header" style={styles.bigTitle}>Insights</Serif>
-        <Pressable accessibilityRole="button" onPress={() => router.push('/search')} style={styles.search}>
-          <Icon.search color={colors.sage} /><Body style={styles.searchLabel}>Search all conversations</Body>
-        </Pressable>
+      <View style={{ paddingTop: 4 }}>
+        <WeekPaginator weeks={weekTabs} idx={Math.min(weekIdx, weekTabs.length - 1)} onChange={setWeekIdx} />
       </View>
-      {weeks.length > 0 && <WeekPaginator weeks={weekTabs} idx={weekIdx} onChange={setWeekIdx} />}
-      <Body style={styles.intro} accessibilityLiveRegion="polite">
-        {loading ? 'Loading conversations…' : error ? '' : !convs.length ? 'No conversations this week'
-          : convs.length + (convs.length === 1 ? ' conversation' : ' conversations') + ' · ' +
-            (selectedWeek && selectedWeek.totalMinutes < 1 ? 'Under a minute' : (hours ? hours + ' hr ' : '') + mins + ' min')}
-      </Body>
+
+      <View style={styles.titleBlock}>
+        <View style={styles.heading}>
+          <Eyebrow>Conversations</Eyebrow>
+          <Pressable accessibilityRole="button" accessibilityLabel="Search all conversations" onPress={() => router.push('/search')} style={styles.search}>
+            <Icon.search color={colors.terracotta} size={19} />
+          </Pressable>
+        </View>
+        <Serif accessibilityRole="header" style={styles.bigTitle}>
+          {error ? 'Conversations unavailable' : `${convs.length} ${convs.length === 1 ? 'conversation' : 'conversations'},`}{'\n'}
+          {error ? 'Please try again.' : selectedWeek && selectedWeek.totalMinutes > 0 && selectedWeek.totalMinutes < 1
+            ? 'Under a minute total.' : `${hours > 0 ? `${hours}h ` : ''}${mins} min total.`}
+        </Serif>
+        <Body accessibilityLiveRegion="polite" style={styles.intro}>
+          {loading
+            ? 'Loading conversations…'
+            : error ? '' : selectedWeek?.conversationCount
+              ? 'Tap a conversation to see its patterns.'
+              : 'Record a conversation to get started.'}
+        </Body>
+      </View>
 
       <View style={styles.list}>
         {grouped.map((group, gi) => (
@@ -96,20 +108,21 @@ export function InsightsIndexScreen() {
 }
 
 const styles = StyleSheet.create({
-  titleBlock: { paddingHorizontal: 20, paddingVertical: 14, gap: 16 },
-  bigTitle: { fontSize: 39, lineHeight: 46 },
-  search: { minHeight: 52, backgroundColor: colors.mist, alignItems: 'center', paddingHorizontal: 16, borderRadius: 16, gap: 12, flexDirection: 'row' },
-  searchLabel: { fontSize: 15, fontFamily: fonts.bodyMedium, color: colors.grove, flexShrink: 1 },
-  intro: { fontSize: 14, color: colors.muted, lineHeight: 21, marginHorizontal: 21, marginTop: 8 },
-  list: { paddingHorizontal: 20, paddingTop: 20 },
-  groupHead: { flexDirection: 'row', alignItems: 'baseline', justifyContent: 'space-between', marginBottom: 10 },
-  groupCount: { fontSize: 12, color: colors.muted },
-  row: { flexDirection: 'row', alignItems: 'center', gap: 12, paddingVertical: 17, paddingHorizontal: 15, borderRadius: 18, backgroundColor: colors.card },
-  rowBorder: { marginBottom: 8 },
-  dot: { width: 7, height: 7, borderRadius: 4 },
-  title: { fontSize: 27, lineHeight: 32 },
-  meta: { fontSize: 13, lineHeight: 20, color: colors.muted, marginTop: 4 },
-  note: { fontSize: 15, lineHeight: 22, color: colors.ink2, marginTop: 10 },
+  heading: { flexDirection: 'row', flexWrap: 'wrap', justifyContent: 'space-between', alignItems: 'center' },
+  search: { width: 44, height: 44, backgroundColor: colors.card, borderRadius: 22, borderColor: colors.hairline, borderWidth: 1, justifyContent: 'center', alignItems: 'center' },
+  searchLabel: { fontSize: 14, fontFamily: fonts.bodyMedium, color: colors.terracotta },
+  titleBlock: { paddingHorizontal: 22, paddingTop: 8 },
+  bigTitle: { fontSize: 30, lineHeight: 38, color: colors.ink, marginTop: 8 },
+  intro: { fontSize: 13, color: colors.ink2, marginTop: 12, lineHeight: 20, maxWidth: 320 },
+  list: { paddingHorizontal: 24, paddingTop: 18 },
+  groupHead: { flexWrap: 'wrap', flexDirection: 'row', alignItems: 'baseline', justifyContent: 'space-between', borderBottomWidth: 1, borderBottomColor: colors.hairline2, paddingBottom: 4, marginBottom: 2 },
+  groupCount: { fontSize: 10.5, color: colors.muted },
+  row: { flexDirection: 'row', alignItems: 'center', gap: 12, paddingVertical: 14 },
+  rowBorder: { borderBottomWidth: 1, borderBottomColor: colors.hairline2 },
+  dot: { width: 8, height: 8, borderRadius: 4 },
+  title: { fontSize: 22, lineHeight: 30, color: colors.ink },
+  meta: { fontSize: 11.5, color: colors.muted, marginTop: 4, letterSpacing: 0.2 },
+  note: { fontSize: 18, lineHeight: 26, color: colors.ink2, marginTop: 6 },
   empty: { padding: 18, backgroundColor: colors.card, borderRadius: 20 },
   emptyLink: { minHeight: 46, justifyContent: 'center', marginTop: 10 },
 });

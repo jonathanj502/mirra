@@ -2,32 +2,27 @@
 // Foreground colors meet 4.5:1 contrast on each paper surface.
 
 export const colors = {
-  bg: '#F4EEE4',
-  paper: '#FCF8F0',
-  card: '#FFFEFB',
-  card2: '#F2ECDE',
-  ink: '#192F2B',
-  ink2: '#374B45',
-  muted: '#59665F',
+  bg: '#ECE2D2',
+  paper: '#F6EFE0',
+  card: '#FBF6EA',
+  card2: '#F3E9D5',
+  ink: '#2A2520',
+  ink2: '#4A4138',
+  muted: '#6B6258',
   hairline: 'rgba(42,37,32,0.10)',
   hairline2: 'rgba(42,37,32,0.06)',
 
-  terracotta: '#A13E22',
+  terracotta: '#9B5139',
   terracottaSoft: '#E8B79E',
-  sage: '#315F50',
+  sage: '#506343',
   sageSoft: '#C2CDB4',
   lavender: '#705582',
   lavenderSoft: '#D7CDE2',
-  coral: '#AA392A',
-  night: '#10272A',
-  sun: '#FFAA79',
-  grove: '#214C42',
-  mist: '#E5EEE6',
-  glow: '#F9E5D7',
+  coral: '#A04738',
   sand: '#E0CCAA',
 
   // Chart helpers (from charts.jsx MirraColors)
-  inkSoft: '#59665F',
+  inkSoft: '#6B6258',
   hair: 'rgba(42,37,32,0.10)',
 } as const;
 
