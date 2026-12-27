@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import * as DocumentPicker from 'expo-document-picker';
 import { getAudioDuration } from '@/utils/audioDuration';
-import { File } from 'expo-file-system';
+import { File, Paths } from 'expo-file-system';
 import { friendlyErrorMessage } from '@/api/http';
 import { useAuth } from '@/auth/AuthContext';
 import { useRecordAudio } from '@/hooks/useRecordAudio';
@@ -50,6 +50,8 @@ export function useImportAudio() {
     activeImport.current = controller;
     const userId = user?.id;
     const isCurrent = () => !controller.signal.aborted && currentUserId.current === userId;
+    let picked: string | undefined;
+    let saved = false;
     setImporting(true);
     setError(null);
     try {
@@ -65,9 +67,10 @@ export function useImportAudio() {
         multiple: false,
       });
 
-      if (!isCurrent() || result.canceled || !result.assets?.length) return;
-
+      if (result.canceled || !result.assets?.length) return;
       const asset = result.assets[0];
+      picked = asset.uri;
+      if (!isCurrent()) return;
       const type = mimeTypeFor(asset.name, asset.mimeType);
       if (!AUDIO_TYPES.includes(type)) {
         setError('Unsupported audio type. Choose M4A, MP3, WAV, WebM, AAC, or OGG.');
@@ -102,6 +105,7 @@ export function useImportAudio() {
       }).catch(() => {
         throw new Error('Could not save this import on your device. Your original file is unchanged. Please try again.');
       });
+      saved = true;
     } catch (err) {
       if (!isCurrent()) return;
       const message = friendlyErrorMessage(
@@ -110,6 +114,15 @@ export function useImportAudio() {
       );
       setError(message);
     } finally {
+      // The picker owns a cache copy on both native platforms. Never delete
+      // a caller's original, an arbitrary cache file, or a provider URI.
+      if (!saved && picked?.startsWith('file://')) {
+        try {
+          const directory = Paths.cache.uri.replace(/\/$/, '') + '/DocumentPicker/';
+          if (picked.startsWith(directory) && /^[\w.-]+$/.test(picked.slice(directory.length)) &&
+              !['.', '..'].includes(picked.slice(directory.length))) new File(picked).delete();
+        } catch { /* OS cache cleanup remains available. */ }
+      }
       activeImport.current = null;
       setImporting(false);
     }

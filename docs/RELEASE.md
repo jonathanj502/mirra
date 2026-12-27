@@ -31,7 +31,7 @@ These local changes supersede older descriptions of onboarding and notification 
 
 - **Provider setup for #5.** Apply the equivalent of the checked-in Supabase Auth settings to the intended project. Enable email sign-up and Confirm email, disable anonymous sign-ins and keep secure email changes enabled. Configure production SMTP, the correct web Site URL, exact allowed redirects for `mirra://auth` and the web origin, and the confirmation and recovery email templates with the provider confirmation URL. Keep staging and production allowlists separate. Local configuration does not change hosted settings. Confirm the project reports `mailer_autoconfirm=false` and Mirra reports `email_signup_ready=true`. The provider enforces confirmation for direct API clients.
 - **Inbox test still required.** With a fresh controlled inbox, check that signup returns no session and sign-in fails before verification. Resend, open the latest link on the requesting device, and confirm the app signs in. Check duplicate and expired links, Google callback, password reset, reload mid-reset, and sign-in with the new password. A link opened elsewhere can require a password sign-in on the original device. Verify an existing username restores the same user ID, debriefs and offline clips. Username-only addresses cannot receive reset links. A verified migration requires a separate account ownership process.
-- **Smoke checks.** `python -m scripts.smoke_auth` and `python -m scripts.smoke_beta` use a temporary legacy account provisioned directly by the operator with backend credentials. They make live changes and can incur provider costs. Run only against an authorized test project. They do not verify delivery. There is no public creation bypass.
+- **Smoke checks.** `python -m scripts.smoke_auth` and `python -m scripts.smoke_beta` use a temporary legacy account provisioned directly by the operator with backend credentials. They make live changes and can incur provider costs. Run only against an authorized test project. Set `MIRRA_REQUIRE_GOOGLE=1` only for a deployment that requires Google sign-in. They do not verify delivery. There is no public creation bypass.
 - **Disclosure for #6.** Legal/compliance review is still required for the copy in `app/src/privacy/aiConsent.ts`. Confirm new and upgraded accounts on each device must acknowledge before microphone access. Test cancel, dismiss, storage failure, web and native, withdrawal, a second account, and a previous AI-only or lock-screen approval. Inform everyone and obtain permission for each conversation. The gate records the user's acknowledgement only.
 - **Weekly coaching.** Progress opens a session for the selected UTC week. The backend must provide `POST /reflect/week/{week_key}`. Weekly prompts use only aggregate metrics, the account’s coaching preferences and the current chat. The individual conversation flow separately respects the transcript excerpt preference. Test a prior week, a gap between weeks, a deleted week and an unavailable provider.
 - **Physical acceptance for #2.** On installed iOS and Android builds, test notification and microphone denial, grant in Settings, one-tap start, lock for five minutes, background and interrupt, Stop in Home and Android notification Stop. Verify duration, one saved clip per stop, no automatic microphone restart, offline relaunch, delayed consent, a failed upload, reconnect, one charge, one debrief and the capture date. Discard offline, relaunch and verify deletion retries without sending audio. Wait for the saved indicator before force-quitting. Preserve existing offline clips during any update.
@@ -106,7 +106,7 @@ Missing account sessions, legally attributable facts and device evidence are not
 1. Apply every migration in `supabase/migrations/`, including September 14 deletion tombstones, September 15 coaching goals, September 16 atomic recording completion and December 27 conversation memory, to the intended Supabase project using a migration-capable database connection. Verify the live schema, owner-scoped settings read/write policies, database value constraints, and the existing `auth.users` cascading foreign keys.
 2. Configure the backend's `SUPABASE_URL`, `SUPABASE_SERVICE_ROLE_KEY`, `OPENAI_API_KEY`, `ENVIRONMENT=production` and explicit `CORS_ORIGINS`. Keep service-role and OpenAI keys entirely server-side.
 3. Deploy the tested container behind HTTPS. Allow 4 MiB chunk requests and retain a 26 MB body limit for legacy multipart sessions; current recording jobs do not hold open an HTTP request throughout analysis. Run one worker and one instance against a persistent private volume with at least 32 GB at `RECORDING_STORAGE_DIR`. Exclude temporary audio from backups and static serving. Provision at least 4 GB RAM and measure peak memory and disk use with supported long audio before launch. Set provider spending alerts and an OpenAI project budget. Never log bearer tokens, audio, transcripts or prompts.
-4. Verify `/health`, `/ready`, signed-in history/settings, a consented resumable upload, atomic usage accounting, worker restart/cancellation, Reflect, export and deletion in the deployed environment. `/ready` checks credentials are present and the deletion-marker table, coaching-goal column and recording-completion RPC are queryable; it is not proof that OpenAI billing or every provider is healthy.
+4. Verify `/health`, `/ready`, signed-in history/settings, a consented resumable upload, atomic usage accounting, worker restart/cancellation, Reflect, export and deletion in the deployed environment. `/ready` checks credentials are present and the deletion-marker table, coaching-goal column and recording-completion and private search RPCs are queryable; it is not proof that OpenAI billing or every provider is healthy.
 5. Configure Supabase production SMTP, SPF/DKIM/DMARC where applicable, and only intended redirect URLs. Native sign-in uses `mirra://auth`; web deletion uses the exact public `/delete-account.html` URL. Test a real email round trip. Keep development localhost/LAN redirect entries out of a dedicated production project.
 6. Finalize operator/support/territories/provider retention, review the actual privacy policy and terms, update `website/release.json`, rebuild, and publish. Align app privacy disclosures, the Apple privacy questionnaire and Google Data safety answers with the deployed behavior.
 7. Configure the EAS project and production public environment. Run the production build guard, native CI, the device matrix below, then build and submit a signed iOS binary. Stage through internal TestFlight before public release. Add verified store URLs to the website only when the corresponding app records are available.
@@ -136,47 +136,9 @@ Record device, OS, build number and result for every row. Use synthetic or expli
 
 ## App Store package
 
-Suggested initial category: Lifestyle. Intended audience: adults 18+. Complete Apple's current age-rating questionnaire based on actual content and features; an 18+ product policy does not automatically answer that questionnaire.
+Use the [current iPhone release package](app-store/README.md) for the release checklist, English listing, credential-free review instructions, native capture workflow and [privacy worksheet](app-store/privacy.md). The current public bundle ID resolves to a different product. Do not distribute until the team confirms an owned identifier. The iOS Release build keeps email and legacy username access and excludes the unavailable plan and social login. Verify existing provider account recovery before launch.
 
-**Name:** Mirra: Conversation Coach
-
-**Subtitle:** Notice how you connect
-
-**Promotional text:** Make a little more room for connection. Record with everyone's permission, reflect on your conversational habits, and choose one small thing to try next time.
-
-**Description:**
-
-Mirra is a quiet space to reflect on how you listen, ask questions and respond.
-
-Record a conversation with everyone's permission, or import an audio file. Mirra transcribes the conversation, estimates conversational signals, and returns a short debrief: one observation, a pattern to reduce and something to try next time.
-
-Use Reflect to explore a moment with an AI conversation coach. Review saved conversations and weekly patterns, export your data, or delete a conversation or your account.
-
-Recordings you stop and save can wait on your device until you are back online. Keep Mirra open to finish uploading. Mirra Free includes five debriefs per month. Mirra Pro is the $8/month plan with unlimited debriefs; purchases are not available in the current build.
-
-Mirra uses OpenAI for transcription and coaching. The app asks before sharing with OpenAI, and you can withdraw that device’s approval in Profile. You control transcript saving in Voice & privacy.
-
-AI can be wrong. Mirra estimates that the loudest speaker is you; microphone placement, overlapping voices and transcription errors can affect results. These are prompts for reflection, not verified assessments of a person. Mirra is not medical or mental-health care. For adults 18 and over. Always obtain permission from everyone involved before recording or uploading their conversation.
-
-**Keywords:** conversation,listening,reflection,communication,habits,coaching,questions
-
-**Review notes:** Explain microphone/background audio as user-initiated conversation recording; there is no passive listening. Identify the upstream Privacy & AI prompt, the permanent deletion path and the offline queue. Provide an authenticated disposable review account or another working review-access method in App Store Connect's private review fields, never in this repository. Explain the free five-debrief limit and reset review usage before review. Profile contains the $8/month Pro offer; purchasing and paid entitlements are not yet connected, and the interface says so. No ads or tracking are implemented. Do not advertise widgets, Apple Watch, notifications or speaker correction; these are not shipped.
-
-**Screenshot sequence:** (1) actual Home/record screen, (2) consent disclosure, (3) completed synthetic conversation debrief, (4) Reflect response, (5) weekly insights, (6) Profile privacy/deletion controls. Capture at Apple's required dimensions from the current release build. Remove test identities and personal content; clearly distinguish synthetic demonstration content. Include an Android feature graphic/screenshots only when the Android build is validated.
-
-## Privacy questionnaire worksheet
-
-Conservative draft, not a submitted questionnaire. Verify every SDK and the final hosting setup first.
-
-| Data | Current processing | Purpose |
-|---|---|---|
-| Email, account ID and provider identifiers | Linked to the account in Supabase | App functionality and authentication |
-| Audio | Device queue, temporary backend decoding, OpenAI transcription | App functionality |
-| Transcript, debrief and chat content | Linked saved debriefs; optional transcript storage; text sent to OpenAI | App functionality |
-| Derived conversation statistics and usage count | Linked to the account | App functionality |
-| IP/security/operational logs | Provider processing and configured hosting logs | Security and operation |
-
-No advertising identifier, contact-list upload, location feature or advertising tracking is implemented. No customer analytics/crash-reporting SDK is configured. Do not label provider processing as zero retention merely because requests use `store=False`. Audio may contain sensitive information incidentally; review applicable sensitive-data categories, processor terms, backup retention, international transfers and release territories. Document requests to access, delete, correct and export data; establish a private support channel and an incident response owner before public launch.
+Run `npm run check:store` from `app` after configuring the production public values. The guard checks published policy and service readiness in addition to build configuration. Review [device and battery acceptance](app-store/device-checks.md) with the actual signed build.
 
 ## Dependency and operational notes
 

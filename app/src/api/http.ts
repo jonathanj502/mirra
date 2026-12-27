@@ -5,7 +5,7 @@ export function endpoint(path: string) {
 }
 
 export class ApiError extends Error {
-  constructor(message: string, public status: number) {
+  constructor(message: string, public status: number, public readonly retryOthers = false, public readonly needsUserRetry = false) {
     super(message);
   }
 }

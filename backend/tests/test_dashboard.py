@@ -416,3 +416,13 @@ def test_weekly_reflection_never_substitutes_the_latest_conversation(monkeypatch
         monkeypatch.setattr("app.reflection.settings.openai_api_key", "")
         assert client.post("/reflect/week/2026-07-06", json={"prompt": "Offline"}).status_code == 503
     reflection_api.assert_not_called()
+
+
+def test_progress_and_profile_count_every_page_without_exposing_transcripts():
+    rows = [{**ROW_1, "id": f"00000000-0000-4000-8000-{idx:012}"} for idx in range(501)]
+    client = _client(rows)
+    assert client.get("/profile/summary").json()["total_conversations"] == 501
+    with patch("app.dashboard.datetime", _FrozenDatetime):
+        response = client.get("/analytics/progress?weeks=1")
+    assert response.json()["weeks"][0]["conversation_count"] == 501
+    assert ROW_1["transcript"] not in response.text

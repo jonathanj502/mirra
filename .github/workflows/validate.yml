@@ -48,7 +48,7 @@ jobs:
         working-directory: app
         env:
           EXPO_PUBLIC_SUPABASE_URL: https://example.supabase.co
-          EXPO_PUBLIC_SUPABASE_ANON_KEY: sb_publishable_build_placeholder
+          EXPO_PUBLIC_SUPABASE_ANON_KEY: sb_publishable_XXXXXXXXXXXXXXXXXXXXXXXXXXXXXXX
           EXPO_PUBLIC_MIRRA_BACKEND_URL: https://api.mirra.app
           EXPO_PUBLIC_WEBSITE_URL: https://mirra.app
       - run: npx expo prebuild --no-install
@@ -160,7 +160,7 @@ jobs:
         working-directory: app/ios
         env:
           EXPO_PUBLIC_SUPABASE_URL: https://example.supabase.co
-          EXPO_PUBLIC_SUPABASE_ANON_KEY: sb_publishable_build_placeholder
+          EXPO_PUBLIC_SUPABASE_ANON_KEY: sb_publishable_XXXXXXXXXXXXXXXXXXXXXXXXXXXXXXX
           EXPO_PUBLIC_MIRRA_BACKEND_URL: https://api.mirra.app
           EXPO_PUBLIC_WEBSITE_URL: https://mirra.app
       - name: Launch the app in iOS Simulator
@@ -171,7 +171,7 @@ jobs:
           xcrun simctl boot "$device" || true
           xcrun simctl bootstatus "$device" -b
           xcrun simctl install "$device" ios/build/Build/Products/Release-iphonesimulator/Mirra.app
-          xcrun simctl launch "$device" com.mirra.app
+          xcrun simctl launch "$device" "$(node -p "require('./app.json').expo.ios.bundleIdentifier")"
           sleep 20
           xcrun simctl io "$device" screenshot ios-launch.png
       - uses: actions/upload-artifact@v4

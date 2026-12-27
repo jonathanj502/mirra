@@ -190,7 +190,7 @@ def test_jobs_recover_restart_cancel_safely_and_expire_abandoned_audio(tmp_path)
     assert not restarted._path(abandoned['id']).exists()
 
 
-def test_worker_retains_audio_after_retries_and_resumes_transient_failures_after_cooldown(tmp_path):
+def test_worker_requires_explicit_retry_after_cooldown_and_keeps_audio(tmp_path):
     jobs = RecordingJobs(tmp_path)
     job = jobs.create('owner', RecordingUpload(recording_id='one', total_bytes=3, content_type='audio/mp4'))
     jobs.append('owner', job['id'], 0, b'123')
@@ -209,11 +209,14 @@ def test_worker_retains_audio_after_retries_and_resumes_transient_failures_after
     assert not jobs.process_one(fail)
     assert (jobs._path(job['id']) / 'audio').read_bytes() == b'123'
     assert jobs.export('other') == []
-    payload = RecordingUpload(recording_id='one', total_bytes=3, content_type='audio/mp4')
+    payload = RecordingUpload(recording_id='one', total_bytes=3, content_type='audio/mp4', retry_failed=False)
     assert jobs.create('owner', payload)['status'] == 'failed'
     state = jobs._read(job['id'])
     state['retry_at'] = 0
     jobs._write(state)
+    assert jobs.create('owner', payload)['status'] == 'failed'
+    assert not jobs.process_one(fail)
+    payload.retry_failed = True
     assert jobs.create('owner', payload)['status'] == 'uploading'
     jobs.enqueue('owner', job['id'])
     assert jobs.process_one(lambda *_: None)
@@ -323,3 +326,95 @@ def test_rejected_audio_does_not_block_later_recordings_or_escape_storage_budget
         jobs.create('owner', RecordingUpload(recording_id='seventh', total_bytes=1, content_type='audio/mp4'))
     assert full.value.status_code == 503
     assert jobs.create('other', RecordingUpload(recording_id='free', total_bytes=1, content_type='audio/mp4'))
+
+def test_backlog_survives_pruning_and_repeated_decoder_crash_stops(tmp_path):
+    jobs = RecordingJobs(tmp_path)
+    ids = []
+    for name, status in [('backlog', 'queued'), ('crash', 'processing')]:
+        payload = RecordingUpload(recording_id=name, total_bytes=3, content_type='audio/mp4')
+        key = jobs.create('owner', payload)['id']
+        ids.append(key)
+        jobs.append('owner', key, 0, b'abc')
+        state = jobs.enqueue('owner', key)
+        state.update(status=status, attempts=3 if status == 'processing' else 0)
+        state['updated_at'] -= RETENTION_SECONDS + 1
+        jobs._write(state)
+    ran = Event()
+    calls = []
+
+    def process(row, path, progress):
+        calls.append((row['id'], path.read_bytes()))
+        ran.set()
+
+    jobs.start(process)
+    try:
+        assert ran.wait(5)
+    finally:
+        jobs.stop()
+    assert calls == [(ids[0], b'abc')]
+    assert jobs.status('owner', ids[1])['error_status'] == 422
+    assert jobs.create('owner', payload)['status'] == 'failed'
+
+
+def test_slow_admission_does_not_hold_worker_lock(tmp_path, monkeypatch):
+    from concurrent.futures import ThreadPoolExecutor
+    jobs = RecordingJobs(tmp_path)
+    monkeypatch.setattr(main, 'recording_jobs', jobs)
+    monkeypatch.setattr(main, '_recording_result', lambda *_: None)
+    monkeypatch.setattr(main, 'get_usage', lambda *_: {'remaining': 2})
+    entered, resume = Event(), Event()
+    db = MagicMock()
+
+    def slow_account(owner):
+        entered.set()
+        assert resume.wait(4)
+        account = MagicMock()
+        account.user.id = owner
+        return account
+
+    db.auth.admin.get_user_by_id.side_effect = slow_account
+    payload = RecordingUpload(recording_id='one', total_bytes=3, content_type='audio/mp4')
+    key = jobs.create('other', payload)['id']
+    with ThreadPoolExecutor(max_workers=2) as executor:
+        admission = executor.submit(main.start_recording_upload, payload, 'owner', db)
+        try:
+            assert entered.wait(3)
+            write = executor.submit(jobs.append, 'other', key, 0, b'abc')
+            assert write.result(timeout=2)['uploaded_bytes'] == 3
+        finally:
+            resume.set()
+        assert admission.result()['status'] == 'uploading'
+
+
+def test_async_transcription_too_large_is_terminal_and_does_not_retry(tmp_path, monkeypatch):
+    jobs = RecordingJobs(tmp_path)
+    job = jobs.create('owner', RecordingUpload(recording_id='large', total_bytes=3, content_type='audio/mp4'))
+    jobs.append('owner', job['id'], 0, b'123')
+    jobs.enqueue('owner', job['id'])
+    monkeypatch.setattr(main, 'get_db', MagicMock())
+    monkeypatch.setattr(main, '_recording_result', lambda *_: None)
+    monkeypatch.setattr(main, 'get_usage', lambda *_: {'remaining': 1})
+    monkeypatch.setattr(main, 'fetch_user_settings', MagicMock())
+    run = MagicMock(side_effect=transcription.TranscriptionInputTooLarge("Too large"))
+    monkeypatch.setattr(coordinator, 'run', run)
+    assert jobs.process_one(main._run_recording_job)
+    state = jobs._read(job['id'])
+    assert state['error_status'] == 413 and state['status'] == 'failed'
+    assert not jobs.process_one(main._run_recording_job)
+    run.assert_called_once()
+
+
+def test_legacy_clients_get_only_one_extra_batch_after_cooldown(tmp_path):
+    jobs = RecordingJobs(tmp_path)
+    old = RecordingUpload(recording_id='old', total_bytes=3, content_type='audio/mp4')
+    key = jobs.create('owner', old)['id']
+    for index in range(2):
+        job = jobs._read(key)
+        job.update(status="failed", error_status=503, attempts=3, retry_at=0)
+        jobs._write(job)
+        result = jobs.create('owner', old)
+        if not index:
+            assert result['status'] == 'uploading'
+        else:
+            assert result['status'] == 'failed' and result['error_status'] == 422
+    assert jobs.create('owner', old.model_copy(update={"retry_failed": False}))['error_status'] == 503

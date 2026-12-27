@@ -71,10 +71,42 @@ def test_smoke_cleanup_requires_authoritative_matching_test_account(monkeypatch,
     expected_error = ValueError if not valid_id else httpx.HTTPStatusError if lookup_status != 200 else RuntimeError
     with pytest.raises(expected_error):
         smoke_beta.main()
-    assert lookup.call_count == int(valid_id)
+    assert lookup.call_count == (2 if lookup_status >= 500 else int(valid_id))
     can_delete = own_account and valid_id and lookup_status == 200
     assert delete.call_count == int(can_delete)
     if valid_id:
         assert lookup.call_args.args[0] == temporary_account.settings.supabase_url.rstrip("/") + "/auth/v1/admin/users/" + user_id
     if can_delete:
         assert delete.call_args.args[0] == lookup.call_args.args[0]
+
+
+def test_temporary_account_rechecks_transient_failure_before_cleanup(monkeypatch):
+    user_id = str(uuid4())
+    request = httpx.Request("GET", "https://test.supabase.co")
+    def provision(*args, **kwargs):
+        user = {"id": user_id, "email": kwargs["json"]["email"]}
+        lookup.side_effect = [httpx.ReadTimeout("timeout"), httpx.Response(200, json=user, request=request)]
+        return httpx.Response(200, json=user, request=request)
+    lookup = MagicMock()
+    delete = MagicMock(return_value=httpx.Response(204, request=request))
+    monkeypatch.setattr(httpx, "post", provision)
+    monkeypatch.setattr(httpx, "get", lookup)
+    monkeypatch.setattr(httpx, "delete", delete)
+    with temporary_account.temporary_account() as (_, _, created):
+        assert created == user_id
+    assert lookup.call_count == 2
+    assert delete.call_count == 1
+    assert delete.call_args.args[0] == lookup.call_args.args[0]
+
+
+@pytest.mark.parametrize("require_google,expected", [("1", 2), ("0", 0)])
+def test_optional_google_provider_smoke(monkeypatch, require_google, expected):
+    from scripts import smoke_auth
+    monkeypatch.setenv("MIRRA_REQUIRE_GOOGLE", require_google)
+    replies = [
+        {"access_token": "test", "user": {"id": "owner"}}, {}, {}, {"weeks": [{}]}, {},
+        {"coaching_tone": "curious_gentle", "weekly_summary_day": "wednesday", "weekly_summary_time": "night"},
+        {"reply": "test", "used_model": True},
+    ]
+    monkeypatch.setattr(smoke_auth, "request", lambda *a, **k: (200, replies.pop(0)))
+    assert smoke_auth.check_legacy_account("user", "stub", "owner", {"google_enabled": False}) == expected

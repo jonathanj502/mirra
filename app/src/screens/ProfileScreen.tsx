@@ -1,6 +1,6 @@
 // You: identity, stats, plans and settings.
 import React, { useEffect, useState } from 'react';
-import { ActivityIndicator, Linking, Modal, Pressable, ScrollView, Switch, View, StyleSheet } from 'react-native';
+import { ActivityIndicator, Alert, Modal, Platform, Pressable, ScrollView, Switch, View, StyleSheet } from 'react-native';
 import { useLocalSearchParams, useRouter } from 'expo-router';
 import { LinearGradient } from 'expo-linear-gradient';
 import Svg, { Path } from 'react-native-svg';
@@ -12,8 +12,9 @@ import { colors, fonts } from '@/theme/tokens';
 import { deleteAccount, exportAccountData } from '@/api/client';
 import { saveJsonDownload } from '@/utils/exportData';
 import { confirmAction } from '@/utils/confirm';
-import { clearPendingRecordings } from '@/storage/pendingRecordings';
-import { PRIVACY_URL, TERMS_URL, SUPPORT_URL } from '@/config/legal';
+import { cleanDeletedAccount } from '@/storage/deletedAccount';
+import { iosRelease } from '@/config/distribution';
+import { openInfo, PRIVACY_URL, TERMS_URL, SUPPORT_URL } from '@/config/legal';
 import { AI_DISCLAIMER, RECORDING_NOTICE, withdrawAIConsent } from '@/privacy/aiConsent';
 import { useRecordAudio } from '@/hooks/useRecordAudio';
 import { useAuth } from '@/auth/AuthContext';
@@ -174,12 +175,9 @@ function ChoiceRow({
   );
 }
 
-function HelpAction({ label, hint }: { label: string; hint: string }) {
-  const open = () => {
-    void Linking.openURL(SUPPORT_URL);
-  };
+function HelpAction({ label, hint, url }: { label: string; hint: string; url: string }) {
   return (
-    <Pressable accessibilityRole="link" onPress={open} style={styles.helpAction}>
+    <Pressable accessibilityRole="link" onPress={() => void openInfo(url)} style={styles.helpAction}>
       <View style={{ flex: 1, minWidth: 0 }}>
         <Body style={styles.optionLabel}>{label}</Body>
         <Body style={styles.optionHint}>{hint}</Body>
@@ -251,7 +249,7 @@ function SettingsSheet({
             </View>
           ) : null}
 
-          {panel === 'plan' ? (
+          {!iosRelease && panel === 'plan' ? (
             <View style={styles.sheetBody}>
               <Card>
                 <Serif style={styles.sheetTitle}>Mirra Free</Serif>
@@ -352,9 +350,9 @@ function SettingsSheet({
 
           {!loading && panel === 'help' ? (
             <View style={styles.sheetBody}>
-              <HelpAction label="Send feedback" hint="Tell us what felt useful or odd." />
-              <HelpAction label="Report an issue" hint="Share what broke and where." />
-              <HelpAction label="Privacy question" hint="Ask about data, audio, or transcripts." />
+              <HelpAction label="Help & contact" hint="Recording, sign-in and private support." url={SUPPORT_URL} />
+              <HelpAction label="Privacy policy" hint="Audio, AI processing and deletion." url={PRIVACY_URL} />
+              <HelpAction label="Terms of use" hint="Permission and responsible use." url={TERMS_URL} />
             </View>
           ) : null}
 
@@ -372,6 +370,7 @@ function AccountActionRow({
   label,
   hint,
   loading,
+  disabled,
   destructive,
   isLast,
   onPress,
@@ -379,6 +378,7 @@ function AccountActionRow({
   label: string;
   hint: string;
   loading?: boolean;
+  disabled?: boolean;
   destructive?: boolean;
   isLast?: boolean;
   onPress: () => void;
@@ -386,7 +386,7 @@ function AccountActionRow({
   return (
     <Pressable
       onPress={onPress}
-      disabled={loading}
+      disabled={disabled || loading}
       accessibilityRole="button"
       accessibilityLabel={label}
       style={({ pressed }) => [styles.accountAction, !isLast && styles.accountActionBorder, pressed && styles.settingPressed]}
@@ -426,7 +426,7 @@ function AccountMenu({
   onDelete: () => void;
 }) {
   return (
-    <Modal visible={visible} transparent animationType="fade" onRequestClose={onClose}>
+    <Modal visible={visible} transparent animationType="fade" onRequestClose={() => { if (!busy) onClose(); }}>
       <View style={styles.menuScrim}>
         <ScrollView style={{ flexGrow: 0, maxHeight: '90%' }} contentContainerStyle={styles.accountMenu}>
           <View style={styles.sheetGrabber} />
@@ -436,36 +436,36 @@ function AccountMenu({
               <Serif style={styles.sheetTitle}>Your account</Serif>
               <Body style={styles.accountMenuSubtext}>{label}</Body>
             </View>
-            <Pressable accessibilityRole="button" onPress={onClose} hitSlop={10} style={styles.closeButton}>
+            <Pressable accessibilityRole="button" onPress={onClose} disabled={!!busy} hitSlop={10} style={styles.closeButton}>
               <Body style={styles.closeText}>Done</Body>
             </Pressable>
           </View>
 
           <View style={styles.accountActionList}>
-            <AccountActionRow
+            {!iosRelease ? <AccountActionRow disabled={!!busy}
               label="Plans"
               hint="Mirra Free and Mirra Pro · $8/month."
               onPress={onPlans}
-            />
-            <AccountActionRow
+            /> : null}
+            <AccountActionRow disabled={!!busy}
               label="Download my data"
               hint="Conversations and settings."
               loading={busy === 'export'}
               onPress={onExport}
             />
-            <AccountActionRow
+            <AccountActionRow disabled={!!busy}
               label="Help & feedback"
               hint="Contact, issue reports, and privacy questions."
               onPress={onHelp}
             />
-            <AccountActionRow
+            <AccountActionRow disabled={!!busy}
               label="Sign out"
               hint="Leave this device signed out."
               loading={busy === 'signOut'}
               destructive
               onPress={onSignOut}
             />
-            <AccountActionRow label="Delete account" hint="Permanently remove your account and all saved conversations." destructive isLast loading={busy === 'delete'} onPress={onDelete} />
+            <AccountActionRow disabled={!!busy} label="Delete account" hint="Permanently remove your account and all saved conversations." destructive isLast loading={busy === 'delete'} onPress={onDelete} />
           </View>
 
           <View style={styles.sheetFooter}>
@@ -488,7 +488,7 @@ export function ProfileScreen() {
     refresh: refreshSettings, updateSettings } = useUserSettings(accessToken);
   const [activePanel, setActivePanel] = useState<SettingsPanelId | null>(null);
   useEffect(() => {
-    if (panel === 'goal' || panel === 'plan') {
+    if (panel === 'goal' || (!iosRelease && panel === 'plan')) {
       setActivePanel(panel);
       router.setParams({ panel: undefined });
     }
@@ -548,15 +548,23 @@ export function ProfileScreen() {
       setAccountError('Stop and save your recording before deleting your account.'); return;
     }
     if (!await confirmAction('Delete your account?', 'This permanently deletes your account, conversations, transcripts, settings and recordings saved on this device. It cannot be undone.', 'Delete account', true)) return;
-    setAccountBusy('delete'); setAccountError(null); pauseUploads();
+    setAccountBusy('delete'); setAccountError(null);
+    let deleted = false;
     try {
+      await pauseUploads();
       await deleteAccount(accessToken);
-      await clearPendingRecordings(user.id);
-      await withdrawAIConsent(user.id);
-      await signOut();
+      deleted = true;
+      const cleaned = await cleanDeletedAccount(user.id).catch(() => false);
+      if (!cleaned) {
+        const message = 'Account deleted. Some local data could not be erased. Free some space and reopen Mirra. If storage was full, cleanup may need manual attention. To erase all local data, remove the app and its data after saving any other accounts’ pending recordings.';
+        if (Platform.OS === 'web') window.alert(message);
+        else Alert.alert('Local cleanup incomplete', message);
+      }
+      try { await signOut(user.id); }
+      catch { throw new Error('Account deleted. Sign out to finish removing this session from the device.'); }
       setAccountMenuOpen(false);
     } catch (err) { setAccountError(err instanceof Error ? err.message : 'Could not finish account deletion. Please try again.'); }
-    finally { unpauseUploads(); setAccountBusy(null); }
+    finally { unpauseUploads(deleted); setAccountBusy(null); }
   }
 
   return (
@@ -610,6 +618,14 @@ export function ProfileScreen() {
         </Card>
       </View>
 
+      {iosRelease ? (
+        <View style={styles.planWrap}>
+          <Body style={styles.optionLabel}>{summaryReady
+            ? `${summary.remaining} debrief${summary.remaining === 1 ? '' : 's'} left this month`
+            : 'Monthly allowance unavailable'}</Body>
+          <Body style={styles.optionHint}>Your allowance resets on the first day of each month at 00:00 UTC. Saved conversations stay available.</Body>
+        </View>
+      ) : (
       <View style={styles.planWrap}>
         <LinearGradient colors={['#2E2A26', '#3D332B'] as const} start={{ x: 0, y: 0 }} end={{ x: 1, y: 1 }} style={styles.planCard}>
           <View style={styles.planHeading}>
@@ -631,13 +647,14 @@ export function ProfileScreen() {
           <Body style={styles.planNote}>Purchases are not available in this build.</Body>
         </LinearGradient>
       </View>
+      )}
 
       <SettingsSheet
         panel={activePanel}
         settings={settings}
-        loading={activePanel !== 'plan' && (settingsLoading || !!settingsLoadError)}
+        loading={activePanel !== 'plan' && activePanel !== 'help' && (settingsLoading || !!settingsLoadError)}
         saving={activePanel !== 'plan' && settingsSaving}
-        error={activePanel === 'plan' ? null : settingsError}
+        error={activePanel === 'plan' || activePanel === 'help' ? null : settingsError}
         onClose={() => setActivePanel(null)}
         onChange={(patch) => {
           void updateSettings(patch);
@@ -647,7 +664,7 @@ export function ProfileScreen() {
       <View style={{ paddingHorizontal: 24, gap: 8 }}>
         <SettingRow label="Open-source notices" onPress={() => router.push('/licenses')} />
         {accountError && !accountMenuOpen ? <Body accessibilityRole="alert">{accountError}</Body> : null}
-        {[['Privacy Policy', PRIVACY_URL], ['Terms of Use', TERMS_URL]].map(([label, url]) => <SettingRow key={label} label={label} onPress={() => { void Linking.openURL(url); }} />)}
+        {[['Privacy Policy', PRIVACY_URL], ['Terms of Use', TERMS_URL]].map(([label, url]) => <SettingRow key={label} label={label} onPress={() => { void openInfo(url); }} />)}
       </View>
 
       <AccountMenu

@@ -95,3 +95,16 @@ def test_unhandled_provider_error_does_not_log_conversation_content(caplog):
     assert response.status_code == 500
     assert 'private-message-marker' not in caplog.text
     assert 'RuntimeError' in caplog.text
+
+def test_readiness_rejects_missing_search_rpc_without_reading_user_history(monkeypatch):
+    import app.main as main
+    monkeypatch.setattr(main.settings, 'openai_api_key', 'fixture')
+    db = MagicMock()
+    db.rpc.side_effect = [MagicMock(), RuntimeError('missing search grant')]
+    assert main.ready(db).status_code == 503
+    name, params = db.rpc.call_args.args
+    assert name == 'search_conversations'
+    assert params['before_at'] == params['since_at']
+    assert params['before_id'] == params['owner_id'] == '00000000-0000-0000-0000-000000000000'
+    db.rpc.side_effect = None
+    assert main.ready(db) == {'status': 'ready'}

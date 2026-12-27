@@ -9,6 +9,7 @@ from supabase import Client
 
 from app.auth import verify_token
 from app.db import get_db
+from app.rate_limit import check_search_limit
 
 router = APIRouter()
 PAGE = 20
@@ -55,6 +56,7 @@ def search_conversations(
     request: SearchRequest, response: Response,
     user_id: str = Depends(verify_token), db: Client = Depends(get_db),
 ):
+    check_search_limit(user_id)
     response.headers["Cache-Control"] = "private, no-store"
     since = datetime.now(timezone.utc) - timedelta(days=request.days) if request.days else None
     rows = db.rpc("search_conversations", {

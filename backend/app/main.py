@@ -93,6 +93,15 @@ def health():
     return {"status": "ok"}
 
 
+# One process owns the spool. Serialize upload admission with account deletion
+# per owner, without holding the worker's filesystem lock during network I/O.
+_admission_locks = tuple(Lock() for _ in range(128))
+
+
+def _admission_lock(owner: str):
+    return _admission_locks[hash(owner) % len(_admission_locks)]
+
+
 @app.get('/ready')
 def ready(db: Client = Depends(get_db)):
     try:
@@ -102,6 +111,12 @@ def ready(db: Client = Depends(get_db)):
         db.table('user_settings').select('coaching_goal').limit(0).execute()
         if not db.rpc('recording_uploads_ready').execute().data:
             raise ValueError('Missing long-recording migration')
+        # Exercise PostgREST's schema cache and grant with an empty cursor range.
+        # This reads no customer rows and requires no extra readiness RPC.
+        zero = '00000000-0000-0000-0000-000000000000'
+        boundary = '1970-01-01T00:00:00Z'
+        db.rpc('search_conversations', {'owner_id': zero, 'terms': ['ready'], 'source_filter': 'debrief',
+                                        'since_at': boundary, 'before_at': boundary, 'before_id': zero}).execute()
     except Exception:
         return JSONResponse(status_code=503, content={'status': 'not_ready'})
     return {'status': 'ready'}
@@ -198,11 +213,24 @@ def _fetch_debrief_rows(db: Client, user_id: str, limit: int = 100, offset: int 
         .select(columns)
         .eq("user_id", user_id)
         .order("created_at", desc=True)
+        .order("id", desc=True)
         .range(offset, offset + limit - 1)
         .execute()
     )
     return [enrich_debrief_row(row) if include_transcript else {**row, "transcript": None}
             for row in (result.data or [])]
+
+
+def _summary_rows(db: Client, user_id: str, *, legacy_metrics: bool = False) -> list[dict]:
+    # Offline uploads can be saved out of date order. Page through the owner's
+    # full history. Only Progress needs old transcripts to derive missing metrics.
+    size = 25 if legacy_metrics else 500
+    rows = []
+    while True:
+        page = _fetch_debrief_rows(db, user_id, limit=size, offset=len(rows), include_transcript=legacy_metrics)
+        rows.extend({**row, "transcript": None} for row in page)
+        if len(page) < size:
+            return rows
 
 
 def _fetch_debrief_row(db: Client, user_id: str, debrief_id: str, *, include_transcript: bool = True) -> dict | None:
@@ -239,7 +267,7 @@ def usage(user_id: str = Depends(verify_token), db: Client = Depends(get_db)):
 
 @app.get("/profile/summary", response_model=ProfileSummary)
 def profile_summary(user_id: str = Depends(verify_token), db: Client = Depends(get_db)):
-    rows = _fetch_debrief_rows(db, user_id, limit=500)
+    rows = _summary_rows(db, user_id)
     return build_profile_summary(rows, get_usage(db, user_id))
 
 
@@ -271,7 +299,7 @@ def account_export(user_id: str = Depends(verify_token), db: Client = Depends(ge
 @app.delete("/account", status_code=204)
 def delete_account(user_id: str = Depends(verify_token), db: Client = Depends(get_db)):
     # Auth deletion cascades to debriefs, usage, and settings via their foreign keys.
-    with recording_jobs.lock:
+    with _admission_lock(user_id):
         try:
             db.auth.admin.delete_user(user_id)
         except Exception as exc:
@@ -301,7 +329,7 @@ def progress_summary(
     user_id: str = Depends(verify_token),
     db: Client = Depends(get_db),
 ):
-    rows = _fetch_debrief_rows(db, user_id, limit=500)
+    rows = _summary_rows(db, user_id, legacy_metrics=True)
     return build_progress(rows, max_weeks=weeks)
 
 
@@ -419,8 +447,9 @@ def delete_debrief(
     db: Client = Depends(get_db),
 ):
     # Scope the mutation itself: service-role access bypasses database RLS.
-    db.rpc('delete_debrief_permanently', {'owner_id': user_id, 'target_id': str(debrief_id)}).execute()
-    recording_jobs.cancel(user_id, str(debrief_id))
+    with _admission_lock(user_id):
+        db.rpc('delete_debrief_permanently', {'owner_id': user_id, 'target_id': str(debrief_id)}).execute()
+        recording_jobs.cancel(user_id, str(debrief_id))
     return Response(status_code=204)
 
 
@@ -436,7 +465,7 @@ def _recording_result(db, user_id, key):
 def start_recording_upload(payload: RecordingUpload, user_id: str = Depends(verify_token), db: Client = Depends(get_db)):
     # Serialize the tombstone check and filesystem creation with cancellation.
     # A client may retry a POST while an earlier DELETE is still in flight.
-    with recording_jobs.lock:
+    with _admission_lock(user_id):
         completed = _recording_result(db, user_id, recording_key(user_id, payload.recording_id))
         if completed:
             return completed
@@ -482,8 +511,9 @@ def finish_recording_upload(recording_id: str, user_id: str = Depends(verify_tok
 @app.delete('/recordings/{recording_id}', status_code=204)
 def discard_recording(recording_id: str, user_id: str = Depends(verify_token), db: Client = Depends(get_db)):
     key = recording_key(user_id, recording_id)
-    db.rpc('delete_debrief_permanently', {'owner_id': user_id, 'target_id': key}).execute()
-    recording_jobs.cancel(user_id, key)
+    with _admission_lock(user_id):
+        db.rpc('delete_debrief_permanently', {'owner_id': user_id, 'target_id': key}).execute()
+        recording_jobs.cancel(user_id, key)
     return Response(status_code=204)
 
 
@@ -499,14 +529,14 @@ def _run_recording_job(job, path, progress):
         user_settings = fetch_user_settings(db, user_id)
         try:
             result = coordinator.run(path, content_type=job['content_type'], coaching_goal=user_settings.coaching_goal, progress=progress)
-        except coordinator.AudioDurationTooLong as exc:
+        except (TranscriptionInputTooLarge, coordinator.AudioDurationTooLong) as exc:
             raise HTTPException(413, str(exc)) from exc
         except ValueError as exc:
             raise HTTPException(422, 'Could not decode audio') from exc
-        progress(100)  # Recheck cancellation before committing.
         metadata = {k: job[k] for k in ('started_at', 'client_duration_seconds', 'title', 'content_type') if job.get(k) is not None}
         metadata.update(original_filename=job['filename'], coaching_goal=user_settings.coaching_goal)
         save_transcripts = fetch_user_settings(db, user_id).save_transcripts
+        progress(100)  # Recheck cancellation before committing.
         payload = {**result, 'session_id': str(uuid4()),
                    'transcript': result['transcript'] if save_transcripts else None,
                    'stats': {**result['stats'], 'metadata': {**result['stats'].get('metadata', {}), **metadata}}}
@@ -524,7 +554,7 @@ def reflect_week(
     if payload.conversation_id or week_key.weekday() != 0:
         raise HTTPException(422, "Choose one week starting on Monday.")
     check_reflect_limit(user_id)
-    rows = _fetch_debrief_rows(db, user_id, limit=500, include_transcript=False)
+    rows = _summary_rows(db, user_id)
     weeks = build_progress(rows, max_weeks=26).weeks
     week = next((item for item in weeks if item.week_key == week_key.isoformat()), None)
     if week is None or not week.conversation_count:

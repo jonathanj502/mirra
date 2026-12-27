@@ -30,7 +30,7 @@ def _db(rows: list) -> MagicMock:
     db = MagicMock()
     result = MagicMock()
     result.data = rows
-    db.table.return_value.select.return_value.eq.return_value.order.return_value.range.return_value.execute.return_value = result
+    db.table.return_value.select.return_value.eq.return_value.order.return_value.order.return_value.range.return_value.execute.return_value = result
     return db
 
 
@@ -63,7 +63,7 @@ def test_debriefs_pagination_params():
     app.dependency_overrides[get_db] = lambda: db
     app.dependency_overrides[verify_token] = lambda: "user-1"
     TestClient(app).get("/debriefs?limit=10&offset=20")
-    db.table.return_value.select.return_value.eq.return_value.order.return_value.range.assert_called_once_with(20, 29)
+    db.table.return_value.select.return_value.eq.return_value.order.return_value.order.return_value.range.assert_called_once_with(20, 29)
 
 
 def test_delete_debrief_is_scoped_idempotent_and_validates_id():
@@ -168,3 +168,29 @@ def test_coaching_title_fetch_never_selects_transcript():
     columns = db.table.return_value.select.call_args.args[0]
     assert "stats" in columns and "*" not in columns and "transcript" not in columns
     db.table.return_value.select.return_value.eq.assert_called_once_with("user_id", "user-1")
+
+
+def test_search_rate_limit_scopes_only_timestamps_to_owner(monkeypatch):
+    from app import rate_limit
+    from collections import deque
+
+    now = 1_000
+    attempts = {"first": deque([now] * 60)}
+    monkeypatch.setattr(rate_limit, "_searches", attempts)
+    monkeypatch.setattr(rate_limit, "monotonic", lambda: now)
+    db = MagicMock()
+    db.rpc.return_value.execute.return_value.data = []
+    app.dependency_overrides[get_db] = lambda: db
+    app.dependency_overrides[verify_token] = lambda: "first"
+    client = TestClient(app)
+    query = {"query": "private topic"}
+    limited = client.post("/debriefs/search", json=query)
+    assert limited.status_code == 429 and limited.headers["Retry-After"] == "60"
+    db.rpc.assert_not_called()
+    app.dependency_overrides[verify_token] = lambda: "second"
+    assert client.post("/debriefs/search", json=query).status_code == 200
+    assert attempts["second"] == deque([now])
+    now += 60
+    app.dependency_overrides[verify_token] = lambda: "first"
+    assert client.post("/debriefs/search", json=query).status_code == 200
+    assert attempts["first"] == deque([now])

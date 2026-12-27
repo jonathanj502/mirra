@@ -9,7 +9,7 @@ const valid = {
   EXPO_PUBLIC_MIRRA_BACKEND_URL: 'https://mirra.onrender.com',
   EXPO_PUBLIC_SUPABASE_URL: 'https://project.supabase.co',
   EXPO_PUBLIC_WEBSITE_URL: 'https://mirra.app',
-  EXPO_PUBLIC_SUPABASE_ANON_KEY: 'sb_publishable_test',
+  EXPO_PUBLIC_SUPABASE_ANON_KEY: 'sb_publishable_' + 'x'.repeat(31),
 };
 const check = overrides => spawnSync(process.execPath, ['scripts/check-production-env.cjs'], {
   cwd: new URL('..', import.meta.url), env: { ...process.env, ...valid, ...overrides }, encoding: 'utf8',

@@ -12,6 +12,8 @@ import {
 import { Body, Eyebrow, Serif } from '@/components/Typography';
 import { colors, fonts } from '@/theme/tokens';
 import { isSupabaseConfigured } from '@/config/env';
+import { iosRelease } from '@/config/distribution';
+import { openInfo, PRIVACY_URL, TERMS_URL, SUPPORT_URL } from '@/config/legal';
 import { useAuth } from '@/auth/AuthContext';
 import { AuthStatus, fetchAuthStatus } from '@/api/status';
 import { isEmail } from '@/api/auth';
@@ -137,7 +139,9 @@ export function AuthScreen() {
     }
   }
 
-  const copy = signIn ? 'Sign in with your email or original username.'
+  const copy = signIn ? (iosRelease
+    ? 'Sign in with your email or original username. Used Google before? Use “Forgot your password?” with the same email. Don’t create a second account.'
+    : 'Sign in with your email or original username.')
     : signUp ? 'Get one idea to try after each conversation. Verify your email to save your history and recover your account.'
     : mode === 'confirm' ? `Open the confirmation link sent to ${address} on this device. Already confirmed? Sign in with your password.`
     : reset ? `Set a new password for ${auth.session?.user.email ?? 'your account'}.`
@@ -212,13 +216,22 @@ export function AuthScreen() {
                 <Body style={styles.linkText}>Use a different email</Body>
               </Pressable>
             ) : null}
-            {(signIn || signUp) && status?.googleEnabled ? (
+            {!iosRelease && (signIn || signUp) && status?.googleEnabled ? (
               <Pressable accessibilityRole="button" onPress={() => void submit('google')} disabled={sending} style={styles.googleButton}>
                 <Body style={styles.googleText}>Continue with Google</Body>
               </Pressable>
             ) : null}
           </>
         )}
+        {signUp ? <Body style={styles.message}>Mirra is for adults 18 and over. Review the terms and privacy policy before joining.</Body> : null}
+        <View style={{ flexDirection: 'row', flexWrap: 'wrap', justifyContent: 'space-evenly' }}>
+          {[['Privacy', PRIVACY_URL], ['Terms', TERMS_URL], ['Support', SUPPORT_URL]].map(([label, url]) => (
+            <Pressable key={label} accessibilityRole="link" onPress={() => void openInfo(url)}
+              style={{ minHeight: 44, minWidth: 72, alignItems: 'center', justifyContent: 'center' }}>
+              <Body style={styles.linkText}>{label}</Body>
+            </Pressable>
+          ))}
+        </View>
       </ScrollView>
     </KeyboardAvoidingView>
   );

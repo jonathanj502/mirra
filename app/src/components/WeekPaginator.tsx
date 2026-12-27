@@ -27,16 +27,25 @@ export function WeekPaginator({ weeks, idx, onChange }: { weeks: { label: string
   const layouts = useRef<{ x: number; w: number }[]>([]);
   const [containerW, setContainerW] = useState(0);
 
+  const [fits, setFits] = useState(false);
+  const measure = () => {
+    const widths = layouts.current.slice(0, count).filter(Boolean);
+    const span = widths.reduce((sum, item) => sum + item.w, 0) + 10 * Math.max(0, count - 1);
+    setFits(widths.length === count && span <= containerW - 120);
+  };
+
   const scrollToIdx = (i: number) => {
+    if (fits) return;
     const l = layouts.current[i];
     if (!l || !containerW) return;
     const target = Math.max(0, l.x + l.w / 2 - containerW / 2);
     scrollRef.current?.scrollTo({ x: target, animated: false });
   };
 
-  useEffect(() => { scrollToIdx(idx); }, [idx, containerW]);
+  useEffect(() => { measure(); scrollToIdx(idx); }, [idx, containerW, count, fits]);
 
   const onMomentumEnd = (e: NativeSyntheticEvent<NativeScrollEvent>) => {
+    if (fits) return;
     const center = e.nativeEvent.contentOffset.x + containerW / 2;
     let best = idx, bestD = Infinity;
     layouts.current.forEach((l, i) => {
@@ -56,7 +65,10 @@ export function WeekPaginator({ weeks, idx, onChange }: { weeks: { label: string
           horizontal
           showsHorizontalScrollIndicator={false}
           onMomentumScrollEnd={onMomentumEnd}
-          contentContainerStyle={{ paddingHorizontal: containerW ? containerW / 2 - 8 : 50, alignItems: 'center', gap: 10 }}
+          scrollEnabled={!fits}
+          contentContainerStyle={fits
+            ? { flexGrow: 1, justifyContent: 'center', alignItems: 'center', gap: 10 }
+            : { paddingHorizontal: containerW ? containerW / 2 - 8 : 50, alignItems: 'center', gap: 10 }}
         >
           {weeks.map((w, i) => {
             const isActive = i === idx;
@@ -71,6 +83,7 @@ export function WeekPaginator({ weeks, idx, onChange }: { weeks: { label: string
                 onPress={() => isActive && count > 1 ? setExpanded(!expanded) : choose(i)}
                 onLayout={(e) => {
                   layouts.current[i] = { x: e.nativeEvent.layout.x, w: e.nativeEvent.layout.width };
+                  measure();
                   if (i === idx) scrollToIdx(i);
                 }}
                 style={[styles.pill, containerW > 96 && { maxWidth: containerW - 96 }, isActive && styles.pillActive]}

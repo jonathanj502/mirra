@@ -14,6 +14,10 @@ function load(file, dependencies, globals = {}) {
   const module = { exports: {} };
   new Function('require', 'module', 'exports', ...Object.keys(globals), outputText)(name => {
     if (name === '@/privacy/aiConsent') return { onAIConsentChange: () => () => {}, ...dependencies[name] };
+    if (name === '@/storage/deletedAccount') {
+      return dependencies[name] ?? { resumeDeletedAccountCleanup: async () => {} };
+    }
+    if (name === '@/config/distribution') return dependencies[name] ?? { iosRelease: false };
     if (name === '@/config/recording') return load('config/recording.ts', {});
     assert.ok(name in dependencies, `Missing dependency ${name}`);
     return dependencies[name];
@@ -53,7 +57,7 @@ async function until(check) {
   assert.fail('Timed out waiting for recovery');
 }
 
-function queueHarness(upload, initialRows) {
+function queueHarness(upload, initialRows, privacy = {}) {
   const state = hooks();
   const controls = { now: 0, account: 'owner', token: 'fresh-token', scans: 0, foreground() {}, timers: new Map(), network: null,
     tick() {
@@ -75,14 +79,14 @@ function queueHarness(upload, initialRows) {
     '@/api/supabase': { supabase: { auth: { getSession: async () => ({ data: {
       session: { user: { id: controls.account }, access_token: controls.token },
     } }) } } },
-    '@/privacy/aiConsent': { hasAIConsent: async () => true }, '@/api/http': http,
+    '@/privacy/aiConsent': { hasAIConsent: async () => true, ...privacy }, '@/api/http': http,
     '@/storage/pendingRecordings': {
       listPendingRecordings: async owner => { controls.scans++; return rows.filter(row => row.userId === owner); },
       async savePendingRecording(row) { rows.push(row); return row; },
-      readPendingAudio: async row => row.audio, releasePendingAudio() {},
+      readPendingAudio: async row => row.audio, releasePendingAudio() {}, markRecording: async () => { if (controls.diskFull) throw Error('Storage full'); },
       async removePendingRecording(row) { rows = rows.filter(item => item.id !== row.id); },
     },
-    '@/api/client': { uploadSession: upload },
+    '@/api/client': { uploadSession: upload, discardRecording: async () => { if (controls.discardOffline) throw Error('Offline'); } },
   }, {
     Date: class extends Date { static now() { return controls.now; } },
     setInterval() { assert.fail('The upload queue must not poll'); },
@@ -853,4 +857,194 @@ test('search only runs for focused requests, ignores stale replies and stays asl
   assert.ok(calls.at(-1).signal.aborted);
   assert.equal(timers.size, 0);
   assert.equal(visibility, undefined);
+});
+
+test('a stale privacy read cannot authorize an upload after withdrawal', async () => {
+  let listener, resolveRead;
+  let checks = 0, uploads = 0;
+  const q = queueHarness(async () => { uploads++; }, undefined, {
+    onAIConsentChange(fn) { listener = fn; return () => {}; },
+    hasAIConsent: () => ++checks === 1 || new Promise(resolve => { resolveRead = resolve; }),
+  });
+  try {
+    q.render();
+    await until(() => resolveRead);
+    listener('owner', false);
+    resolveRead(true);
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(uploads, 0);
+    assert.equal(q.render().needsAIConsent, true);
+    assert.equal(q.rows().length, 1);
+    assert.equal(q.controls.timers.size, 0);
+  } finally { q.unmount(); }
+});
+
+test('a stalled recording allows the next one to upload in the same pass', async () => {
+  const ids = [];
+  const q = queueHarness(async (_, __, m) => {
+    ids.push(m.recordingId);
+    if (ids.length === 1) throw new http.ApiError('Processing', 503, true);
+    return { debrief: { id: m.recordingId } };
+  });
+  q.rows().push({ ...q.rows()[0], id: 'second' });
+  try {
+    q.render();
+    await until(() => q.rows().length === 1);
+    assert.deepEqual(ids, ['clip', 'second']);
+    assert.equal(q.rows()[0].id, 'clip');
+    assert.equal(q.controls.timers.size, 1);
+  } finally { q.unmount(); }
+});
+
+test('an exhausted monthly allowance sleeps until UTC rollover, even across long timers, reconnect and a second clip', async () => {
+  let attempts = 0;
+  const q = queueHarness(async (_, __, m) => {
+    if (++attempts === 1) throw new http.ApiError('Limit', 402);
+    return { debrief: { id: m.recordingId } };
+  });
+  const c = q.controls;
+  try {
+    c.now = Date.UTC(2026, 11, 1);
+    q.render();
+    await until(() => q.render().pendingRecordings[0]?.error);
+    assert.equal(c.network, null);
+    c.foreground('background');
+    assert.equal(c.timers.size, 0);
+    c.foreground('active');
+    await q.render().enqueue({ ...q.rows()[0], id: 'later' });
+    await until(() => q.render().pendingRecordings.length === 2 && c.timers.size === 1);
+    const scans = c.scans;
+    const [deadline] = c.timers.values();
+    assert.ok(deadline - c.now <= 2147483647 && deadline - c.now > 86400000);
+    c.now = deadline;
+    c.tick();
+    assert.deepEqual([...c.timers.values()], [Date.UTC(2027, 0, 1)]);
+    assert.equal(c.scans, scans);
+    assert.equal(attempts, 1);
+    c.now = Date.UTC(2027, 0, 1);
+    c.tick();
+    await until(() => q.rows().length === 0);
+    assert.equal(attempts, 3);
+    assert.equal(c.timers.size, 0);
+  } finally { q.unmount(); }
+});
+
+test('quota pause still allows immediate discard or a deliberate retry', async () => {
+  for (const discard of [false, true]) {
+    let attempts = 0;
+    const q = queueHarness(async () => {
+      if (++attempts === 1) throw new http.ApiError('Limit', 402);
+      return { debrief: { id: 'clip' } };
+    });
+    try {
+      q.render();
+      await until(() => q.render().pendingRecordings[0]?.error);
+      if (discard) await q.render().discard(q.rows()[0]);
+      else q.render().retryUpload('clip');
+      await until(() => q.rows().length === 0);
+      assert.equal(attempts, discard ? 1 : 2);
+    } finally { q.unmount(); }
+  }
+});
+
+test('a failed processing batch waits for an explicit retry without timers or a path monitor', async () => {
+  const retries = [];
+  const q = queueHarness(async (_, __, metadata, signal, options) => {
+    retries.push(options.retryFailed);
+    if (!options.retryFailed) throw new http.ApiError('Batch failed', 503, true, true);
+    return { debrief: { id: metadata.recordingId } };
+  });
+  try {
+    q.render();
+    await until(() => !!q.render().pendingRecordings[0]?.error);
+    assert.equal(q.controls.timers.size, 0);
+    assert.equal(q.controls.network, null);
+    q.controls.foreground('background');
+    q.controls.foreground('active');
+    assert.deepEqual(retries, [false]);
+    q.render().retryUpload('clip');
+    await until(() => !q.rows().length);
+    assert.deepEqual(retries, [false, true]);
+  } finally { q.unmount(); }
+});
+
+test('a failed discard cannot silently resume uploading, but a deliberate retry can', async () => {
+  let attempts = 0;
+  const q = queueHarness(async () => {
+    if (++attempts === 1) throw new http.ApiError('Network', 503);
+    return { debrief: { id: 'ok' } };
+  });
+  try {
+    q.render();
+    await until(() => q.controls.timers.size === 1);
+    q.controls.diskFull = true;
+    await q.render().discard(q.rows()[0]);
+    q.controls.now = 100_000;
+    q.controls.tick();
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(attempts, 1);
+    q.render().retryUpload('clip');
+    await until(() => !q.rows().length);
+  } finally { q.unmount(); }
+});
+
+test('an import finishing after deletion cannot save more local audio for that owner', async () => {
+  const q = queueHarness(async () => {}, []);
+  try {
+    await q.render().pauseUploads();
+    q.render().unpauseUploads(true);
+    await assert.rejects(q.render().enqueue({ userId: 'owner', id: 'late' }), /deletion/);
+    assert.equal(q.rows().length, 0);
+  } finally { q.unmount(); }
+});
+
+test('an interrupted admission POST retains a deliberate retry until the server answers', async () => {
+  const flags = [];
+  const q = queueHarness(async (_, __, m, signal, options) => {
+    flags.push(options.retryFailed);
+    if (flags.length === 1) {
+      options.onAdmitted();
+      throw new http.ApiError('Processing stopped', 503, true, true);
+    }
+    if (flags.length === 2) throw new Error('Lost connection');
+    options.onAdmitted();
+    return { debrief: { id: m.recordingId } };
+  });
+  try {
+    q.render();
+    await until(() => !!q.render().pendingRecordings[0]?.error);
+    q.render().retryUpload('clip');
+    await until(() => q.controls.timers.size === 1);
+    q.controls.now = 60_000;
+    q.controls.tick();
+    await until(() => !q.rows().length);
+    assert.deepEqual(flags, [false, true, true]);
+  } finally { q.unmount(); }
+});
+
+test('a route loss during deletion cannot strand another clip at quota rollover', async () => {
+  let attempts = 0;
+  const q = queueHarness(async (_, __, m) => {
+    if (++attempts === 1) throw new http.ApiError('Limit', 402);
+    return { debrief: { id: m.recordingId } };
+  });
+  const c = q.controls;
+  c.now = Date.UTC(2026, 11, 31, 23, 59);
+  q.rows().push({ ...q.rows()[0], id: 'to-discard' });
+  try {
+    q.render();
+    await until(() => !!q.render().pendingRecordings[0]?.error);
+    const discarded = q.rows()[1];
+    c.discardOffline = true;
+    await q.render().discard(discarded);
+    c.network({ isConnected: false });
+    c.discardOffline = false;
+    await q.render().discard({ ...discarded, discardRequested: true });
+    await until(() => c.network === null && c.timers.size === 1);
+    assert.equal(attempts, 1);
+    c.now = Date.UTC(2027, 0, 1);
+    c.tick();
+    await until(() => q.rows().length === 0);
+    assert.equal(attempts, 2);
+  } finally { q.unmount(); }
 });

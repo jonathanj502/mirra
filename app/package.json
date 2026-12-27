@@ -11,8 +11,9 @@
     "check:browser": "node tests/browserFlows.mjs",
     "eas-build-pre-install": "node scripts/eas-preflight.mjs",
     "eas-build-post-install": "node scripts/generate-notices.mjs",
+    "check:store": "node scripts/eas-preflight.mjs --store",
     "check:production": "node scripts/check-production-env.cjs",
-    "export:ios:production": "npm run check:production && expo export --platform ios --clear"
+    "export:ios:production": "npm run check:production && expo export --platform ios --clear && node scripts/check-production-env.cjs dist/_expo/static/js/ios"
   },
   "dependencies": {
     "@expo-google-fonts/instrument-serif": "^0.4.1",

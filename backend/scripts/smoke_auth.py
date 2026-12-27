@@ -134,8 +134,9 @@ def check_legacy_account(username, password, user_id, status):
         return 1
 
     if not status.get("google_enabled"):
-        print("google smoke skipped: enable Google provider in Supabase")
-        return 2
+        print("Google provider unavailable. The iOS release uses email and legacy username sign-in.")
+        if os.environ.get("MIRRA_REQUIRE_GOOGLE", "").lower() in {"1", "true", "yes"}:
+            return 2
 
     print("auth smoke passed")
     return 0

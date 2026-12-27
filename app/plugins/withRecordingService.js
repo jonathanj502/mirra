@@ -39,8 +39,16 @@ if [[ "$CONFIGURATION" != *Debug* ]]; then
 fi
 
 ${anchor}`);
-      phase.shellScript = JSON.stringify(script);
     }
+    if (!script.includes('# Check the finished iOS bundle.')) {
+      script += `
+# Check the finished iOS bundle.
+if [[ "$CONFIGURATION" != *Debug* ]]; then
+  (cd "$PROJECT_ROOT" && "$NODE_BINARY" scripts/check-production-env.cjs "$CONFIGURATION_BUILD_DIR/$UNLOCALIZED_RESOURCES_FOLDER_PATH/\${BUNDLE_NAME:-main}.jsbundle") || exit 1
+fi
+`;
+    }
+    phase.shellScript = JSON.stringify(script);
     return config;
   });
   return config;

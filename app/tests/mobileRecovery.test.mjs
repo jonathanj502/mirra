@@ -12,6 +12,10 @@ function load(file, dependencies, window, globals = {}) {
   } });
   const module = { exports: {} };
   const require = (name) => {
+    if (name === '@/storage/deletedAccount') {
+      return dependencies[name] ?? { resumeDeletedAccountCleanup: async () => {} };
+    }
+    if (name === '@/config/distribution') return dependencies[name] ?? { iosRelease: false };
     if (name === '@/config/recording') return load('config/recording.ts', {});
     if (name === '@/utils/audioDuration' && !(name in dependencies)) return durationUnavailable;
     if (name === 'expo-file-system' && !(name in dependencies)) return {};
@@ -110,12 +114,13 @@ test('recording saves before upload, allows another offline clip, and retains th
   let starts = 0;
   const saved = [];
   let diskFull = true;
+  let owner = 'owner';
   let stoppedByOS = false;
   let createFails = false;
   const audioModes = [];
   const { RecordingProvider } = load('hooks/useRecordAudio.ts', {
     react: state.react, 'react-native': { Platform: { OS: 'web' }, NativeModules: {} },
-    '@/auth/AuthContext': { useAuth: () => ({ user: { id: 'owner' }, accessToken: null }) }, '@/api/http': http,
+    '@/auth/AuthContext': { useAuth: () => ({ user: { id: owner }, accessToken: null }) }, '@/api/http': http,
     '@/storage/pendingRecordings': { recordingId: () => `recording-${starts}` },
     '@/privacy/aiConsent': privacy, '@/utils/confirm': confirmation,
     './usePendingRecordings': { usePendingRecordings: () => ({ async enqueue(recording) {
@@ -149,6 +154,12 @@ test('recording saves before upload, allows another offline clip, and retains th
   assert.match(hook.error, /not saved yet/);
   await hook.startRecording();
   assert.equal(starts, 1);
+  owner = 'other';
+  assert.equal(render().hasUnsavedRecording, false);
+  await render().stopRecording();
+  assert.equal(saved.length, 1, 'No foreign retry handle');
+  owner = 'owner';
+  assert.equal(render().hasUnsavedRecording, true);
   diskFull = false;
   await hook.toggleRecording();
   assert.equal(stops, 1);
@@ -302,6 +313,7 @@ test('large native uploads read bounded ranges, resume lost acknowledgements, re
     setTimeout: (fn, ms) => setTimeout(fn, ms === 5000 ? 0 : ms),
     async fetch(url, init) {
       requests++;
+      if (url.endsWith('/recordings')) assert.equal(JSON.parse(init.body).retry_failed, false);
       assert.equal(init.headers.Authorization, `Bearer fresh-${requests}`);
       const state = { status: 'uploading', uploaded_bytes: offset, chunk_bytes: chunk };
       if (url.includes('/audio?')) {
@@ -377,7 +389,10 @@ test('focus refresh recovers a failed tab and an older request cannot overwrite 
 test('a direct account change hides earlier data immediately and a failed refresh cannot restore it', async () => {
   const state = hooks();
   let account = 'first';
+  let finish;
+  let delay = false;
   const fetcher = async token => {
+    if (delay && token === 'first') return new Promise(resolve => { finish = resolve; });
     if (token === 'second') throw new Error('Offline');
     return ['private history'];
   };
@@ -389,9 +404,13 @@ test('a direct account change hides earlier data immediately and a failed refres
   const old = render();
   await old.refresh();
   assert.deepEqual(render().data, ['private history']);
+  delay = true;
+  const pending = old.refresh();
   account = 'second';
   assert.deepEqual(render().data, []);
   await render().refresh();
+  finish(['former owner']);
+  await pending;
   old.setData(['late arrival']);
   assert.equal(render().error, 'Offline');
   assert.deepEqual(render().data, []);
@@ -429,7 +448,9 @@ test('rapid privacy setting changes save in order and a failure restores actual 
 test('profile restores the $8 Pro offer and plan navigation even when account settings are offline', () => {
   const state = hooks();
   let summaryState = { summary: null, error: 'Offline' };
+  const distribution = { iosRelease: false };
   const { ProfileScreen } = load('screens/ProfileScreen.tsx', {
+    '@/config/distribution': distribution,
     '@/data/coachingGoals': goals,
     react: state.react, 'react-native': { StyleSheet: { create: styles => styles } },
     'expo-router': { useRouter: () => ({}), useLocalSearchParams: () => ({}) }, 'expo-linear-gradient': {}, 'react-native-svg': {}, '@/components/Screen': {},
@@ -491,6 +512,11 @@ test('profile restores the $8 Pro offer and plan navigation even when account se
   assert.match(loaded, /7/);
   assert.match(loaded, /2/);
   assert.match(loaded, /\$8/);
+  distribution.iosRelease = true;
+  summaryState.summary.remaining = 3;
+  assert.match(text(state.render(ProfileScreen)), /3 debriefs left/);
+  assert.doesNotMatch(text(state.render(ProfileScreen)), /\$8|Mirra\s+Pro/);
+  assert.equal(find(account.type(account.props), node => node.props?.label === 'Plans'), undefined);
 });
 
 test('conversation goals round-trip through the API and profile choices save the selected goal', async (t) => {
@@ -551,16 +577,24 @@ test('account actions save audio before sign-out and clear local data only after
   let recording = true;
   let canSave = false;
   let deleteSucceeds = false;
+  let diskFails = false;
+  const cleanup = load('storage/deletedAccount.ts', {
+    '@react-native-async-storage/async-storage': { setItem: async () => {}, removeItem: async () => {} },
+    '@/storage/pendingRecordings': { clearPendingRecordings: async user => {
+      assert.equal(user, 'owner'); events.push('clear-local'); if (diskFails) throw Error('Disk error');
+    } },
+    '@/privacy/aiConsent': { withdrawAIConsent: async () => events.push('clear-consent') },
+  });
   const { ProfileScreen } = load('screens/ProfileScreen.tsx', {
     '@/data/coachingGoals': goals,
-    react: state.react, 'react-native': { StyleSheet: { create: value => value } },
+    react: state.react, 'react-native': { Platform: { OS: 'ios' }, Alert: { alert: () => events.push('alert') }, StyleSheet: { create: value => value } },
     'expo-router': { useRouter: () => ({}), useLocalSearchParams: () => ({}) }, 'expo-linear-gradient': {}, 'react-native-svg': {},
     '@/components/Screen': {}, '@/components/ui': {}, '@/components/Typography': {}, '@/components/Icon': { Icon: {} },
     '@/theme/tokens': { colors: {}, fonts: {} }, '@/utils/exportData': {}, '@/config/legal': {},
     '@/auth/AuthContext': { useAuth: () => ({ user: { id: 'owner' }, accessToken: 'owner-token', signOut: async () => events.push('sign-out') }) },
     '@/api/client': { deleteAccount: async token => { assert.equal(token, 'owner-token'); events.push('server-delete'); if (!deleteSucceeds) throw Error('Server unavailable'); } },
     '@/utils/confirm': { confirmAction: async () => true },
-    '@/storage/pendingRecordings': { clearPendingRecordings: async user => { assert.equal(user, 'owner'); events.push('clear-local'); } },
+    '@/storage/deletedAccount': cleanup,
     '@/privacy/aiConsent': { withdrawAIConsent: async () => events.push('clear-consent') },
     '@/hooks/useRecordAudio': { useRecordAudio: () => ({ isRecording: recording,
       stopRecording: async () => { events.push('save-recording'); return canSave; },
@@ -598,6 +632,9 @@ test('account actions save audio before sign-out and clear local data only after
   events.length = 0; deleteSucceeds = true;
   await menu().onDelete(); await flush();
   assert.deepEqual(events, ['pause', 'server-delete', 'clear-local', 'clear-consent', 'sign-out', 'resume']);
+  events.length = 0; diskFails = true;
+  await menu().onDelete(); await flush();
+  assert.deepEqual(events, ['pause', 'server-delete', 'clear-local', 'clear-consent', 'alert', 'sign-out', 'resume']);
 });
 
 test('website statistics reach the conversation screen, without fabricated legacy measurements', () => {
@@ -1257,6 +1294,7 @@ test('email signup and resend never adopt a session, while legacy login and PKCE
       setItem: async (k, v) => stored.set(k, v), removeItem: async k => stored.delete(k) },
     '@/api/pkce': { requirePkce() {} },
     '@/api/auth': { ...api, usernameSignIn: async () => ({ access_token: 'old', refresh_token: 'legacy' }) },
+    '@/config/distribution': load('config/distribution.ts', { 'react-native': { Platform: { OS: 'ios' } } }, undefined, { __DEV__: false }),
     '@/api/supabase': { authStorageKey: 'auth', supabase: { auth: methods } },
   });
   const render = () => state.render(() => AuthProvider({ children: null })).props.value;
@@ -1276,6 +1314,7 @@ test('email signup and resend never adopt a session, while legacy login and PKCE
   assert.deepEqual(events.at(-1), ['setSession', { access_token: 'old', refresh_token: 'legacy' }]);
   await render().signInWithPassword(email, 'password');
   assert.equal(events.at(-1)[0], 'signInWithPassword');
+  await assert.rejects(render().signInWithGoogle(), /email and password/);
   await render().requestPasswordReset(email);
   assert.deepEqual(events.at(-1), ['resetPasswordForEmail', email, { redirectTo: 'mirra://auth' }]);
   await assert.rejects(render().updatePassword('new-password'), /reset email/);
@@ -1293,7 +1332,20 @@ test('email signup and resend never adopt a session, while legacy login and PKCE
   assert.equal(render().user.id, 'owner');
   authEvent('PASSWORD_RECOVERY', session);
   authEvent('SIGNED_IN', session);
-  assert.equal(render().recovering, false, 'Explicit sign-in supersedes an abandoned reset');
+  assert.equal(render().recovering, true, 'Rehydrating the same session must not bypass password recovery');
+  assert.equal(render().user, null);
+  authEvent('SIGNED_IN', { ...session, user: { id: 'other' } });
+  assert.equal(render().user.id, 'other', 'An unrelated account is not in password recovery');
+  stored.set('auth', JSON.stringify({ user: { id: 'other' } }));
+  methods.signOut = async () => { throw new Error('Offline'); };
+  await render().signOut('owner');
+  assert.equal(render().user.id, 'other');
+  assert.ok(stored.has('auth'));
+  await render().signOut('other');
+  assert.equal(render().user, null);
+  assert.ok(!stored.has('auth'));
+  authEvent('SIGNED_OUT', null);
+  assert.equal(render().recovering, false);
   assert.equal(stored.size, 0);
 });
 
@@ -1357,7 +1409,7 @@ test('a stalled analysis yields the local queue without losing its audio', async
     },
   });
   await assert.rejects(client.uploadSession('test', { uri: 'file://saved' }, { recordingId: 'stable' }),
-    error => error.status === 503 && /check again/.test(error.message));
+    error => error.status === 503 && error.retryOthers && /check again/.test(error.message));
   assert.ok(closed);
 });
 
@@ -1473,4 +1525,24 @@ test('weekly coaching fails safely on older servers and never retries against th
   assert.deepEqual(requests, [{
     url: 'http://test.invalid/reflect/week/2026-06-29', body: { prompt: 'What stands out?', messages: [] },
   }]);
+});
+
+test('failed account cleanup retries on next launch, restricted to the confirmed deleted owner', async () => {
+  const owner = '00000000-0000-4000-9000-000000000001';
+  const keys = new Set(['other-data', '@mirra/deleted-owner/..']);
+  const calls = [];
+  let diskError = true;
+  const cleanup = load('storage/deletedAccount.ts', {
+    '@react-native-async-storage/async-storage': {
+      setItem: async key => keys.add(key), removeItem: async key => keys.delete(key), getAllKeys: async () => [...keys],
+    },
+    '@/storage/pendingRecordings': { clearPendingRecordings: async id => { calls.push(id); if (diskError) throw Error(); } },
+    '@/privacy/aiConsent': { withdrawAIConsent: async id => calls.push('consent:' + id) },
+  });
+  assert.equal(await cleanup.cleanDeletedAccount(owner), false);
+  diskError = false;
+  await cleanup.resumeDeletedAccountCleanup();
+  await cleanup.resumeDeletedAccountCleanup();
+  assert.deepEqual(calls, [owner, 'consent:' + owner, owner, 'consent:' + owner]);
+  assert.equal(keys.size, 2);
 });

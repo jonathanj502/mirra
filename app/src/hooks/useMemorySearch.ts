@@ -70,6 +70,7 @@ export function useMemorySearch(raw: string, source: MemorySource, days: MemoryR
       } catch (err) {
         if (controller !== local) return;
         setError(err instanceof ApiError && err.status === 401 ? 'Sign in again to search.'
+          : err instanceof ApiError && err.status === 429 ? 'Please wait a minute before searching again.'
           : err instanceof ApiError && [404, 405].includes(err.status) ? 'Search isn’t available on this server yet.'
           : 'Couldn’t reach your saved conversations. Check your connection and try again.');
       } finally {

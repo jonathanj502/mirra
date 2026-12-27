@@ -420,7 +420,7 @@ export async function uploadSession(
   audio: { uri: string; name: string; type: string },
   metadata: { title?: string; clientDurationSeconds?: number; recordingId?: string; startedAt?: string },
   signal?: AbortSignal,
-  options?: { accessToken?: () => Promise<string>; onProgress?: (message: string) => void }
+  options?: { retryFailed?: boolean; onAdmitted?: () => void; accessToken?: () => Promise<string>; onProgress?: (message: string) => void }
 ): Promise<SessionResponse> {
   if (!metadata.recordingId) throw new Error('A saved recording ID is required.');
   const source = await openAudioSource(audio.uri);
@@ -447,10 +447,11 @@ export async function uploadSession(
   }
   try {
     let state = await request('/recordings', { method: 'POST', headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ recording_id: metadata.recordingId, total_bytes: source.size,
+      body: JSON.stringify({ recording_id: metadata.recordingId, total_bytes: source.size, retry_failed: options?.retryFailed === true,
         content_type: audio.type, filename: audio.name, title: metadata.title,
         started_at: metadata.startedAt, client_duration_seconds: metadata.clientDurationSeconds }),
     });
+    options?.onAdmitted?.();
     while (state.status === 'uploading' && state.uploaded_bytes < source.size) {
       const offset = state.uploaded_bytes;
       const length = Math.min(state.chunk_bytes, 4 * 1024 * 1024);
@@ -468,7 +469,10 @@ export async function uploadSession(
     let lastProgressAt = Date.now();
     let pollMs = 5000;
     while (state.status !== 'completed') {
-      if (state.status === 'failed') throw new ApiError(state.error || 'Could not finish processing.', state.error_status || 503);
+      if (state.status === 'failed') {
+        const status = state.error_status || 503;
+        throw new ApiError(state.error || 'Could not finish processing.', status, status >= 500, status >= 500);
+      }
       if (state.status === 'cancelled') throw new ApiError('This recording was discarded.', 410);
       if (!['queued', 'processing'].includes(state.status)) throw new Error('Invalid recording status from server.');
       // A stalled remote job must not monopolize the local queue indefinitely.
@@ -478,7 +482,7 @@ export async function uploadSession(
         lastProgressAt = Date.now();
         pollMs = 5000;
       } else if (Date.now() - lastProgressAt >= 10 * 60_000) {
-        throw new ApiError('Still processing. Mirra will check again automatically.', 503);
+        throw new ApiError('Still processing. Mirra will check again automatically.', 503, true);
       } else {
         pollMs = Math.min(30_000, pollMs * 2);
       }

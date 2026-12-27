@@ -28,6 +28,7 @@ class RecordingUpload(BaseModel):
     recording_id: str = Field(min_length=1, max_length=100, pattern=r"^[A-Za-z0-9_-]+$")
     total_bytes: int = Field(gt=0, le=MAX_AUDIO_BYTES)
     content_type: str = Field(max_length=100)
+    retry_failed: bool | None = None
     filename: str = Field(default="recording.m4a", max_length=200)
     title: str | None = Field(default=None, max_length=200)
     started_at: str | None = Field(default=None, max_length=100)
@@ -84,7 +85,7 @@ class RecordingJobs:
             audio = folder / "audio"
             empty_upload = job["status"] == "uploading" and (not audio.exists() or audio.stat().st_size == 0)
             lifetime = EMPTY_UPLOAD_RETENTION_SECONDS if empty_upload else RETENTION_SECONDS
-            if job["status"] != "processing" and job["id"] != self.active and time.time() - job["updated_at"] > lifetime:
+            if job["status"] not in ("processing", "queued") and job["id"] != self.active and time.time() - job["updated_at"] > lifetime:
                 shutil.rmtree(folder)
             else:
                 jobs.append(job)
@@ -113,10 +114,19 @@ class RecordingJobs:
                     raise HTTPException(409, "This recording ID belongs to a different audio file.")
                 if job["status"] == "cancelled":
                     raise HTTPException(410, "This recording was discarded.")
+                transient = job["status"] == "failed" and job.get("error_status", 0) >= 500
+                legacy = transient and payload.retry_failed is None
+                if legacy and job.get("legacy_retry_used"):
+                    # Old builds lack a manual retry switch. End their automatic
+                    # retry loop with the existing keep-on-device response.
+                    return {**self.status(user_id, key), "error_status": 422,
+                            "error": "Could not process this recording. The saved audio is still on your device."}
                 if job["status"] == "failed" and (job.get("error_status") == 402 or
-                        job.get("error_status", 0) >= 500 and job["retry_at"] <= time.time()):
+                        transient and (payload.retry_failed or legacy) and job["retry_at"] <= time.time()):
                     if active >= MAX_ACTIVE_PER_ACCOUNT:
                         raise HTTPException(503, "The recording queue is busy. Your device will retry later.")
+                    if legacy:
+                        job["legacy_retry_used"] = True
                     job.update(status="uploading", attempts=0, updated_at=time.time())
                     self._write(job)
                 return self.status(user_id, key)
@@ -126,7 +136,7 @@ class RecordingJobs:
                 raise HTTPException(503, "Discard unsuccessful recordings to make room for new uploads.")
             if active >= MAX_ACTIVE_PER_ACCOUNT or len(pending) >= MAX_PENDING_JOBS:
                 raise HTTPException(503, "The recording queue is full. Your device will resume uploading later.")
-            job = {**payload.model_dump(), "id": key, "user_id": user_id, "status": "uploading",
+            job = {**payload.model_dump(exclude={"retry_failed"}), "id": key, "user_id": user_id, "status": "uploading",
                    "progress": 0, "attempts": 0, "updated_at": time.time(), "retry_at": 0}
             self._write(job)
             return self.status(user_id, key)
@@ -257,7 +267,14 @@ class RecordingJobs:
                     if directory.is_dir():
                         shutil.rmtree(directory)
                 if job["status"] == "processing":
-                    job.update(status="queued", retry_at=0)
+                    # The process may have died before the exception handler
+                    # ran. Do not restart the same crashing decoder forever.
+                    if job["attempts"] >= 3:
+                        job.update(status="failed", error_status=422, updated_at=time.time(),
+                                   error="Processing repeatedly stopped. Keep the original and try a smaller file.")
+                    else:
+                        delay = 60 * job["attempts"] if job["attempts"] > 1 else 0
+                        job.update(status="queued", retry_at=time.time() + delay)
                     self._write(job)
                 if job["status"] == "completed":
                     (self._path(job["id"]) / "audio").unlink(missing_ok=True)

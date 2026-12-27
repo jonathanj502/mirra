@@ -12,10 +12,20 @@ import {
   readPendingAudio, releasePendingAudio, removePendingRecording,
 } from '@/storage/pendingRecordings';
 
+const QUOTA_MESSAGE = 'Monthly limit reached. Kept on this device until your allowance resets.';
+
+function nextAllowanceReset() {
+  // Match backend/app/usage.py, including December rollover.
+  const now = new Date(Date.now());
+  return Date.UTC(now.getUTCFullYear(), now.getUTCMonth() + 1, 1);
+}
+
 export function usePendingRecordings() {
   const { user, accessToken } = useAuth();
   const [paused, setPaused] = useState(false);
   const pauseRequested = useRef(false);
+  const closingOwners = useRef(new Set<string>());
+  const saving = useRef(new Map<Promise<PendingRecording>, string>());
   const abortUpload = useRef<AbortController | null>(null);
   const userId = user?.id;
   const [pending, setPending] = useState<(PendingRecording & { error?: string })[]>([]);
@@ -24,9 +34,11 @@ export function usePendingRecordings() {
   const [completed, setCompleted] = useState<{ userId: string; debrief: DebriefCard } | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [needsAIConsent, setNeedsAIConsent] = useState(false);
+  const quotaResets = useRef(new Map<string, number>());
   const running = useRef(false);
   const rerun = useRef(false);
   // An upload may be waiting for auth, storage or consent when Discard is tapped.
+  const userRetries = useRef(new Set<string>());
   const blocked = useRef(new Set<string>());
   const busyId = useRef<string | null>(null);
   const discarding = useRef(new Set<string>());
@@ -69,10 +81,13 @@ export function usePendingRecordings() {
       if (!canRun() || !online || at >= nextRetry) return;
       cancelRetry();
       nextRetry = at;
+      // Some months exceed the maximum signed 32-bit timer. Rearm only
+      // the timer at that boundary, without waking storage or the network.
       retryTimer = setTimeout(() => {
         cancelRetry();
-        void pump();
-      }, Math.max(0, at - Date.now()));
+        if (Date.now() < at) schedule(at);
+        else void pump();
+      }, Math.min(2_147_000_000, Math.max(0, at - Date.now())));
     }
 
     function suspend() {
@@ -84,6 +99,20 @@ export function usePendingRecordings() {
     function stopWatching() {
       network?.remove();
       network = undefined;
+      // An old NWPathMonitor value must not suppress the monthly reset
+      // timer. A new monitor samples the route when there is work again.
+      if (Platform.OS === 'ios') online = true;
+    }
+
+    function waitingForQuota() {
+      const reset = userId && quotaResets.current.get(userId);
+      if (!reset || reset <= Date.now()) return false;
+      if (!deletionPending) {
+        stopWatching();
+        cancelRetry();
+        schedule(reset);
+      }
+      return true;
     }
 
     function watchConnectivity() {
@@ -108,15 +137,16 @@ export function usePendingRecordings() {
     setNeedsAIConsent(false);
 
     async function checkConsent() {
+      const version = generation;
       const allowed = await hasAIConsent(userId!);
-      if (cancelled) return false;
+      if (cancelled || generation !== version) return false;
       awaitingConsent = !allowed;
       setNeedsAIConsent(!allowed);
       return allowed;
     }
 
     async function pump() {
-      if (!userId || !canRun()) return;
+      if (!userId || closingOwners.current.has(userId) || !canRun()) return;
       if (running.current) {
         rerun.current = true;
         return;
@@ -133,11 +163,15 @@ export function usePendingRecordings() {
         deletionPending = rows.some(row => row.discardRequested);
         if (!deletionPending) deleteDelay = 30_000;
         outstanding = new Set(rows.filter(row => row.discardRequested ||
-          (!row.rejected && !blocked.current.has(row.id))).map(row => row.id));
+          (!row.rejected && !blocked.current.has(row.id) && failures.current.get(row.id)?.retryAt !== Infinity)).map(row => row.id));
         setPending(rows.map(row => ({ ...row, error: failures.current.get(row.id)?.message ??
           (row.rejected ? 'This file could not be analyzed. Discard it or import a different recording.' : undefined) })));
         setError(unreadable ? 'One recording could not be read. It is still on this device. Other recordings can upload.' : null);
         if (!outstanding.size) return;
+        if (!deletionPending && waitingForQuota()) {
+          setPending(items => items.map(row => row.rejected ? row : { ...row, error: QUOTA_MESSAGE }));
+          return;
+        }
         watchConnectivity();
         if (stopped()) return;
         // Deletion works without AI approval and takes priority over new uploads.
@@ -145,6 +179,8 @@ export function usePendingRecordings() {
           if (stopped()) return;
           await discard(row);
         }
+        if (waitingForQuota()) return;
+        quotaResets.current.delete(userId);
         for (const row of rows) {
           if (stopped()) break;
           const failure = failures.current.get(row.id);
@@ -189,6 +225,8 @@ export function usePendingRecordings() {
                 title: row.title || 'Recorded conversation', clientDurationSeconds: row.seconds > 0 ? Math.min(row.seconds, MAX_RECORDING_SECONDS) : undefined,
                 recordingId: row.id, startedAt: row.startedAt,
               }, controller.signal, {
+                retryFailed: userRetries.current.has(row.id),
+                onAdmitted: () => userRetries.current.delete(row.id),
                 onProgress: message => { if (!cancelled) setUploadMessage(message); },
                 accessToken: async () => {
                   const refreshed = await supabase.auth.getSession();
@@ -219,17 +257,25 @@ export function usePendingRecordings() {
             if (isBlocked()) continue;
             const status = err instanceof ApiError ? err.status : 0;
             if (status === 401) waitingForAuth.current = row.id;
+            if (status === 402) {
+              quotaResets.current.set(userId, nextAllowanceReset());
+              failures.current.delete(row.id);
+              setPending(items => items.map(item => item.discardRequested || item.rejected ? item : { ...item, error: QUOTA_MESSAGE }));
+              waitingForQuota();
+              break;
+            }
+            const manual = err instanceof ApiError && err.needsUserRetry;
             const permanent = [400, 410, 413, 415, 422].includes(status);
             const attempts = (failure?.attempts ?? 0) + 1;
-            const baseDelay = status === 402 ? 300_000 : status >= 500 || status === 429 ? 60_000 : 15_000;
-            const delay = permanent ? Infinity : Math.min(300_000, baseDelay * 2 ** Math.min(attempts - 1, 5));
-            const message = status === 402 ? 'Monthly limit reached. Kept on this device until your allowance resets.'
+            const baseDelay = status >= 500 || status === 429 ? 60_000 : 15_000;
+            const delay = permanent || manual ? Infinity : Math.min(300_000, baseDelay * 2 ** Math.min(attempts - 1, 5));
+            const message = manual ? 'Processing stopped. Your audio is safe here. Wait 15 minutes before retrying.'
               : stage === 'privacy' ? 'Could not check your privacy choice. Upload is paused.'
               : status || stage === 'storage' ? friendlyErrorMessage(err, 'Could not access saved audio.')
               : 'Waiting for a connection. Upload resumes automatically.';
             const retryAt = Date.now() + delay;
             failures.current.set(row.id, { retryAt, message, attempts, connection: !status && stage !== 'storage' && stage !== 'privacy' });
-            if (permanent) outstanding.delete(row.id);
+            if (permanent || manual) outstanding.delete(row.id);
             else schedule(retryAt);
             setPending(items => items.map(item => item.id === row.id ? { ...item, error: message } : item));
             if (permanent) {
@@ -238,7 +284,9 @@ export function usePendingRecordings() {
               });
               setPending(items => items.map(item => item.id === row.id ? { ...item, rejected: true } : item));
             }
-            if (stage !== 'storage' && !permanent) break;
+            // A stalled job is specific to this clip. A connection failure
+            // or a quota response still pauses the entire upload pass.
+            if (stage !== 'storage' && !permanent && !(err instanceof ApiError && err.retryOthers)) break;
           } finally {
             if (audio) releasePendingAudio(audio);
             busyId.current = null;
@@ -267,6 +315,7 @@ export function usePendingRecordings() {
     function reconnect() {
       online = Platform.OS !== 'web' || navigator.onLine;
       if (!canRun() || !hasWork()) return;
+      if (!needsScan && !deletionPending && waitingForQuota()) return;
       for (const [id, failure] of failures.current) {
         if (failure.connection) failures.current.delete(id);
       }
@@ -289,12 +338,14 @@ export function usePendingRecordings() {
       awaitingConsent = !allowed;
       setNeedsAIConsent(!allowed);
       if (!allowed) {
-        activeRequest?.abort();
-        if (!deletionPending) {
-          cancelRetry();
-          stopWatching();
-        }
-      } else reconnect();
+        // Invalidate pending consent reads as well as an active request.
+        suspend();
+        if (deletionPending) wake.current();
+        else stopWatching();
+      } else {
+        generation++;
+        reconnect();
+      }
     });
     const subscription = AppState.addEventListener('change', state => {
       // Control Center, a permission sheet or a call banner can briefly make
@@ -329,7 +380,11 @@ export function usePendingRecordings() {
 
   async function enqueue(recording: PendingRecording) {
     // Keep the queue visible while an earlier upload is finishing.
-    const saved = await savePendingRecording(recording);
+    if (closingOwners.current.has(recording.userId)) throw new Error('Account deletion is in progress.');
+    const write = savePendingRecording(recording);
+    saving.current.set(write, recording.userId);
+    const saved = await write.finally(() => saving.current.delete(write));
+    if (closingOwners.current.has(recording.userId)) return;
     if (!blocked.current.has(saved.id)) setPending(items => [...items.filter(item => item.id !== saved.id), saved]);
     wake.current();
   }
@@ -338,6 +393,7 @@ export function usePendingRecordings() {
     if (recording.userId !== userId || discarding.current.has(recording.id)) return;
     discarding.current.add(recording.id);
     blocked.current.add(recording.id);
+    userRetries.current.delete(recording.id);
     if (busyId.current === recording.id) abortUpload.current?.abort();
     setError(null);
     let marked = recording.discardRequested;
@@ -357,6 +413,13 @@ export function usePendingRecordings() {
       wake.current();
     } catch (err) {
       if (marked) retryDeletion.current();
+      else {
+        // Keep the clip paused until an explicit choice. Never send it merely
+        // because the phone lacked enough space to remember a discard request.
+        const message = 'Discard failed. Try discarding again or choose Retry to upload.';
+        failures.current.set(recording.id, { retryAt: Infinity, message, attempts: 0, connection: false });
+        setPending(items => items.map(item => item.id === recording.id ? { ...item, error: message } : item));
+      }
       setError(marked ? 'Deletion pending. Mirra will retry when connected. Already sent audio may still be processed.'
         : 'Could not save your deletion request. Free some space and retry before closing Mirra.');
     } finally {
@@ -365,6 +428,11 @@ export function usePendingRecordings() {
   }
 
   function retryUpload(id: string) {
+    if (!userId || discarding.current.has(id) || !pending.some(row =>
+      row.id === id && row.userId === userId && !row.rejected && !row.discardRequested)) return;
+    if (failures.current.get(id)?.retryAt === Infinity) userRetries.current.add(id);
+    blocked.current.delete(id);
+    quotaResets.current.delete(userId);
     failures.current.delete(id);
     wake.current();
   }
@@ -382,8 +450,20 @@ export function usePendingRecordings() {
 
   return {
     needsAIConsent, resumeUploads, retryUpload,
-    pauseUploads: () => { pauseRequested.current = true; abortUpload.current?.abort(); setPaused(true); },
-    unpauseUploads: () => { pauseRequested.current = false; setPaused(false); wake.current(); },
+    pauseUploads: async () => {
+      pauseRequested.current = true;
+      abortUpload.current?.abort();
+      setPaused(true);
+      if (userId) closingOwners.current.add(userId);
+      // An import started on Home may still be copying when Profile opens.
+      await Promise.allSettled([...saving.current].filter(([, owner]) => owner === userId).map(([write]) => write));
+    },
+    unpauseUploads: (deleted = false) => {
+      if (!deleted && userId) closingOwners.current.delete(userId);
+      pauseRequested.current = false;
+      setPaused(false);
+      wake.current();
+    },
     pendingRecordings: pending.filter(row => row.userId === userId),
     uploadingId, uploadMessage, queueError: error, enqueue, discard,
     latestDebrief: completed && completed.userId === userId ? completed.debrief : null,

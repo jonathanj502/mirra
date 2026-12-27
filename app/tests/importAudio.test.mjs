@@ -43,7 +43,11 @@ function importer() {
       return state.seconds;
     } },
     '@/config/env': { env: { backendUrl: 'http://test.invalid' } },
-    'expo-file-system': { File: class { get size() { return state.fileSize; } } },
+    'expo-file-system': { Paths: { cache: { uri: 'file:///cache/' } }, File: class {
+      constructor(uri) { this.uri = uri; }
+      get size() { return state.fileSize; }
+      delete() { state.deleted = this.uri; }
+    } },
     'expo-document-picker': { async getDocumentAsync(options) {
       state.pickCount++;
       assert.equal(options.copyToCacheDirectory, true);
@@ -179,4 +183,26 @@ test('storage failure is visible and preserves the selected source for retry', a
   await state.render().importAudio();
   assert.equal(state.rows.length, 1);
   assert.equal(state.render().error, null);
+});
+
+test('rejected audio removes only the picker cache copy, including after an account change', async () => {
+  for (const uri of ['file:///cache/DocumentPicker/id.m4a', 'file:///original.m4a', 'file:///cache/another.mp3',
+    'file:///cache/DocumentPicker/../other', 'content://provider/audio']) {
+    const state = importer();
+    state.asset = { ...state.asset, uri, size: 3 * 1024 ** 3 };
+    await state.render().importAudio();
+    assert.equal(state.deleted, uri.endsWith('/id.m4a') ? uri : undefined);
+    assert.equal(state.rows.length, 0);
+  }
+  const state = importer();
+  state.asset.uri = 'file:///cache/DocumentPicker/stale.m4a';
+  let finish;
+  state.picker = new Promise(resolve => { finish = resolve; });
+  const action = state.render().importAudio();
+  await new Promise(resolve => setImmediate(resolve));
+  state.unmount();
+  finish();
+  await action;
+  assert.equal(state.deleted, state.asset.uri);
+  assert.equal(state.rows.length, 0);
 });

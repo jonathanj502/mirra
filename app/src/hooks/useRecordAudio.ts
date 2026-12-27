@@ -79,7 +79,9 @@ function useRecorderState() {
   const [needsMicrophoneSettings, setNeedsMicrophoneSettings] = useState(false);
   const [error, setError] = useState<string | null>(null);
   // Keep the original if device storage is full; another capture must not overwrite it.
-  const unsaved = useRef<PendingRecording | null>(null);
+  // A deep link or expired session can change the account even when a
+  // low-storage failure prevented saving. Keep retry handles owner-specific.
+  const unsaved = useRef(new Map<string, PendingRecording>());
   const activeRecording = useRef<PendingRecording | null>(null);
   const operationInProgress = useRef(false);
   const stoppingManually = useRef(false);
@@ -98,10 +100,12 @@ function useRecorderState() {
       if (status.hasError || status.mediaServicesDidReset) {
         setNotice('Recording was interrupted. Check the saved conversation for missing audio.');
       }
-      const seconds = recorder.getStatus().durationMillis / 1000 || active.seconds;
-      unsaved.current = { ...active, seconds, audio: { ...active.audio, uri } };
+      // A native finish resets duration. Do not present a pre-lock sample
+      // as the file duration if the metadata probe is also unavailable.
+      const seconds = recorder.getStatus().durationMillis / 1000 || 0;
+      unsaved.current.set(active.userId, { ...active, seconds, audio: { ...active.audio, uri } });
       // A notification Stop saves through the same durable queue as the app Stop button.
-      void stopRecording();
+      void stopRecording(active.userId);
     } else {
       setError('The microphone stopped without producing a file. Please try recording again.');
       releasing.current = releaseRecordingSession();
@@ -138,7 +142,7 @@ function useRecorderState() {
   }, [recording, recorder, clock]);
 
   async function startRecording() {
-    if (operationInProgress.current || activeRecording.current || unsaved.current) return;
+    if (operationInProgress.current || activeRecording.current || (user && unsaved.current.has(user.id))) return;
     setError(null);
     setNotice(null);
     setNeedsNotificationSettings(false);
@@ -216,19 +220,19 @@ function useRecorderState() {
     } finally {
       operationInProgress.current = false;
       setStarting(false);
-      if (unsaved.current) void stopRecording();
+      if (unsaved.current.has(user.id)) void stopRecording(user.id);
     }
   }
 
-  async function stopRecording(): Promise<boolean> {
+  async function stopRecording(owner = activeRecording.current?.userId ?? currentOwner.current): Promise<boolean> {
     if (operationInProgress.current) return false;
-    if (!activeRecording.current && !unsaved.current) return true;
+    if (!owner || (!activeRecording.current && !unsaved.current.has(owner))) return true;
     operationInProgress.current = true;
     setSaving(true);
     setError(null);
     try {
       const active = activeRecording.current;
-      if (!unsaved.current && active) {
+      if (active && active.userId === owner) {
         active.seconds = recorder.getStatus().durationMillis / 1000 || active.seconds;
         stoppingManually.current = true;
         try {
@@ -243,20 +247,20 @@ function useRecorderState() {
           setError('No audio file was created. Please try recording again.');
           return false;
         }
-        unsaved.current = { ...active, audio: { ...active.audio, uri } };
+        unsaved.current.set(owner, { ...active, audio: { ...active.audio, uri } });
         activeRecording.current = null;
         setRecording(false);
       }
-      if (!unsaved.current) return true;
-      const clip = unsaved.current;
+      const clip = unsaved.current.get(owner);
+      if (!clip) return true;
       // Native finish resets the timer. The file includes time captured while locked.
       if (Platform.OS !== 'web') clip.seconds = await getAudioDuration(clip.audio.uri, 1000).catch(() => clip.seconds);
       await queue.enqueue(clip);
       if (Platform.OS === 'web') URL.revokeObjectURL(clip.audio.uri);
-      unsaved.current = null;
+      unsaved.current.delete(owner);
       return true;
     } catch (err) {
-      setError(unsaved.current
+      if (currentOwner.current === owner) setError(unsaved.current.has(owner)
         ? 'Recording is not saved yet. Keep Mirra open, free some device storage, then save again.'
         : friendlyErrorMessage(err, 'Could not finish recording. Please try stopping it again.'));
       return false;
@@ -274,7 +278,13 @@ function useRecorderState() {
     if (activeRecording.current && activeRecording.current.userId !== user?.id) void stopRecording();
   }, [user?.id, recording]);
 
-  const toggleRecording = () => activeRecording.current || unsaved.current ? stopRecording() : startRecording();
+  useEffect(() => {
+    setError(null);
+    setNotice(null);
+  }, [user?.id]);
+
+  const hasRetry = !!user && unsaved.current.has(user.id);
+  const toggleRecording = () => activeRecording.current || hasRetry ? stopRecording() : startRecording();
 
   return {
     isRecording: recording,
@@ -283,7 +293,7 @@ function useRecorderState() {
     ...queue,
     isSavingRecording: saving,
     isStartingRecording: starting,
-    hasUnsavedRecording: !!unsaved.current || (!!activeRecording.current && !recording),
+    hasUnsavedRecording: hasRetry || (!!activeRecording.current && activeRecording.current.userId === user?.id && !recording),
     error,
     clock,
     startRecording,

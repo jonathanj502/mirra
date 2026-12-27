@@ -5,6 +5,8 @@ import * as QueryParams from 'expo-auth-session/build/QueryParams';
 import * as WebBrowser from 'expo-web-browser';
 import { Session, User } from '@supabase/supabase-js';
 import AsyncStorage from '@react-native-async-storage/async-storage';
+import { resumeDeletedAccountCleanup } from '@/storage/deletedAccount';
+import { iosRelease } from '@/config/distribution';
 import { requirePkce } from '@/api/pkce';
 import { isEmail, usernameSignIn } from '@/api/auth';
 import { authStorageKey, supabase } from '@/api/supabase';
@@ -24,7 +26,7 @@ interface AuthContextValue {
   requestPasswordReset: (email: string) => Promise<void>;
   recovering: boolean;
   updatePassword: (password: string) => Promise<void>;
-  signOut: () => Promise<void>;
+  signOut: (deletedOwner?: string) => Promise<void>;
 }
 
 const AuthContext = createContext<AuthContextValue | null>(null);
@@ -89,6 +91,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
 
   useEffect(() => {
     let mounted = true;
+    void resumeDeletedAccountCleanup().catch(() => {});
     AsyncStorage.getItem(recoveryKey).catch(() => null).then(owner => {
       if (mounted) setRecoveryOwner(current => current === undefined ? owner : current);
     });
@@ -118,10 +121,12 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       if (event === 'PASSWORD_RECOVERY' && nextSession) {
         setRecoveryOwner(nextSession.user.id);
         void AsyncStorage.setItem(recoveryKey, nextSession.user.id).catch(() => {});
-      } else if (event === 'SIGNED_OUT' || event === 'SIGNED_IN') {
+      } else if (event === 'SIGNED_OUT') {
         setRecoveryOwner(null);
         void AsyncStorage.removeItem(recoveryKey).catch(() => {});
       }
+      // Supabase also emits SIGNED_IN for a cached session on app startup or
+      // tab focus. Keep the reset mask until password update or sign-out.
       setSession(nextSession);
       setInitializing(false);
     });
@@ -234,6 +239,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   }, [recovering]);
 
   const signInWithGoogle = useCallback(async () => {
+    if (iosRelease) throw new Error('Sign in with your email and password.');
     requirePkce();
     const redirectTo = authRedirectUrl();
     const { data, error } = await supabase.auth.signInWithOAuth({
@@ -252,7 +258,20 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     }
   }, []);
 
-  const signOut = useCallback(async () => {
+  const signOut = useCallback(async (deletedOwner?: string) => {
+    if (deletedOwner) {
+      // The server already removed this user. A second network logout can
+      // fail offline. Supabase persists sessions in this app's AsyncStorage.
+      const raw = await AsyncStorage.getItem(authStorageKey);
+      if (raw && JSON.parse(raw)?.user?.id !== deletedOwner) return;
+      if (raw) await AsyncStorage.removeItem(authStorageKey);
+      if (await AsyncStorage.getItem(recoveryKey) === deletedOwner) {
+        await AsyncStorage.removeItem(recoveryKey).catch(() => {});
+      }
+      setRecoveryOwner(current => current === deletedOwner ? null : current);
+      setSession(current => current?.user.id === deletedOwner ? null : current);
+      return;
+    }
     const { error } = await supabase.auth.signOut({ scope: 'local' });
     if (error) throw error;
     setSession(null);

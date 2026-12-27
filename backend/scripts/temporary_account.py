@@ -24,8 +24,19 @@ def temporary_account():
     user_id = str(UUID(created.json()["id"]))
     # Never accept a cleanup target from a Mirra server or caller.
     target = f"{url}/{user_id}"
-    account = httpx.get(target, headers=headers, timeout=30)
-    account.raise_for_status()
+    # A transient verification outage must not turn into an unverified delete.
+    # Retry the read once. Do not repeat account creation.
+    for attempt in range(2):
+        try:
+            account = httpx.get(target, headers=headers, timeout=30)
+            account.raise_for_status()
+            break
+        except httpx.HTTPError as exc:
+            if not attempt and (isinstance(exc, httpx.TransportError) or
+                                isinstance(exc, httpx.HTTPStatusError) and exc.response.status_code >= 500):
+                continue
+            exc.add_note("Temporary identity was created but not verified. Reconcile it in the test project's auth audit log.")
+            raise
     if account.json().get("id") != user_id or account.json().get("email") != email:
         raise RuntimeError("Refusing cleanup: account does not match this run's temporary test email")
     try:
