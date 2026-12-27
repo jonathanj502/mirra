@@ -16,6 +16,7 @@ import { Inter_500Medium } from '@expo-google-fonts/inter/500Medium';
 import { Inter_600SemiBold } from '@expo-google-fonts/inter/600SemiBold';
 import { colors } from '@/theme/tokens';
 import { AuthProvider, useAuth } from '@/auth/AuthContext';
+import { RecordingSetup } from '@/screens/RecordingSetup';
 import { AuthScreen } from '@/screens/AuthScreen';
 import { RecordingProvider } from '@/hooks/useRecordAudio';
 
@@ -66,18 +67,14 @@ function AuthenticatedStack() {
   }
 
   return (
-    <Stack
-      key={session.user.id}
-      screenOptions={{
-        headerShown: false,
-        contentStyle: { backgroundColor: colors.paper },
-      }}
-    >
-      <Stack.Screen name="(tabs)" />
-      <Stack.Screen name="conversation" />
-      <Stack.Screen name="search" />
-      <Stack.Screen name="reflect" />
-    </Stack>
+    <RecordingSetup key={session.user.id} owner={session.user.id}>
+      <Stack screenOptions={{ headerShown: false, contentStyle: { backgroundColor: colors.paper } }}>
+        <Stack.Screen name="(tabs)" />
+        <Stack.Screen name="conversation" />
+        <Stack.Screen name="search" />
+        <Stack.Screen name="reflect" />
+      </Stack>
+    </RecordingSetup>
   );
 }
 

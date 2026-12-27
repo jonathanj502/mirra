@@ -4,16 +4,16 @@ The reviewed branch is `codex/mirra-preview` against `800dd9f`. It retains the o
 
 | Verification | Result |
 | --- | --- |
-| Mobile Node test suite | 85 passed, including native boundary mocks, network loss at reset, failed retry admission, owner isolation, locked recording, consent withdrawal and stale builds |
+| Mobile Node test suite | 86 passed, including first-run choices, native boundary mocks, network loss at reset, failed retry admission, owner isolation, locked recording, consent withdrawal and stale builds |
 | Python service suite | 205 passed. Five opt-in database checks ran separately. One Starlette test-client deprecation warning. |
 | Isolated PostgreSQL | 5 passed on the real engine. Applied all migrations, policy and long-recording checks. Exercised concurrent billing, rollback, crash replay, cancellation and private search. The Windows runner adapted only the local SQL transport and database fixture. |
 | Website and store checks | 7 passed with local public-service fixtures |
-| TypeScript and browser flow | Passed. Verified signup, reset, disclosure, cross-tab recording, offline retry, debrief, transcript, discard, private search, matching passage and weekly coaching using an isolated browser and synthetic microphone. |
+| TypeScript and browser flow | Passed. Verified signup, reset, one-time setup, repeat launches, full storage, withdrawal and re-enabling, cross-tab recording, offline retry, debrief, transcript, discard, private search, matching passage and weekly coaching using an isolated browser and synthetic microphone. |
 | All-platform release-path exports | iOS, Android and web exported using synthetic public build values. The Hermes iOS artifact contained all four expected settings without the old cached key or injected preview data. Type and asset checks do not establish a signed native build. |
 | Native configuration | Exercised Expo’s installed template and iOS configuration plugins in a disposable project on Windows. Verified iOS 16.4, iPhone family, microphone disclosure, audio background mode, backup exclusion, Xcode pre/post bundle checks, privacy file, splash and 1024 × 1024 opaque icon. Standard Windows Expo prebuild omits iOS. CocoaPods, Xcode archive validation and hardware tests remain outstanding. |
 | Release preflight | Correctly blocked the current identifier, missing public app configuration, missing backend, unapproved operator and policy facts, and stale public documents. |
 
-The listing uses 25 characters for the name, 22 for the subtitle, 124 for promotional text and 87 UTF-8 bytes for keywords. Reviewer notes use 2,066 bytes with LF line endings. All five browser references measure 1320 × 2868. Use the native capture workflow before submission.
+The listing uses 25 characters for the name, 22 for the subtitle, 124 for promotional text and 87 UTF-8 bytes for keywords. Reviewer notes use 2,253 bytes with LF line endings. All five browser references measure 1320 × 2868. Use the native capture workflow before submission.
 
 ## Review decisions
 

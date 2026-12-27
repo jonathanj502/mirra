@@ -15,7 +15,7 @@ import { confirmAction } from '@/utils/confirm';
 import { cleanDeletedAccount } from '@/storage/deletedAccount';
 import { iosRelease } from '@/config/distribution';
 import { openInfo, PRIVACY_URL, TERMS_URL, SUPPORT_URL } from '@/config/legal';
-import { AI_DISCLAIMER, RECORDING_NOTICE, withdrawAIConsent } from '@/privacy/aiConsent';
+import { AI_DISCLAIMER, RECORDING_NOTICE, readConsent, requestAIConsent, withdrawAIConsent } from '@/privacy/aiConsent';
 import { useRecordAudio } from '@/hooks/useRecordAudio';
 import { useAuth } from '@/auth/AuthContext';
 import { useProfileSummary } from '@/hooks/useProfileSummary';
@@ -224,10 +224,49 @@ function SettingsSheet({
   const visible = panel !== null;
   const { user } = useAuth();
   const [privacyNote, setPrivacyNote] = useState<string | null>(null);
-  const [withdrawing, setWithdrawing] = useState(false);
-  useEffect(() => { setPrivacyNote(null); }, [panel]);
+  const [privacy, setPrivacy] = useState<Awaited<ReturnType<typeof readConsent>> | null>(null);
+  const [privacyReadFailed, setPrivacyReadFailed] = useState(false);
+  const [changingPrivacy, setChangingPrivacy] = useState(false);
+  useEffect(() => {
+    setPrivacyNote(null);
+    setPrivacy(null);
+    setPrivacyReadFailed(false);
+    if (panel !== 'privacy' || !user) return;
+    let active = true;
+    readConsent(user.id).then(state => {
+      if (active) setPrivacy(state);
+    }).catch(() => {
+      if (!active) return;
+      setPrivacyReadFailed(true);
+      setPrivacyNote('Couldn’t read your choice. You can still withdraw consent or reopen Voice & privacy to try again.');
+    });
+    return () => { active = false; };
+  }, [panel, user?.id]);
+
+  async function changePrivacy(enable: boolean) {
+    if (!user || changingPrivacy) return;
+    setChangingPrivacy(true);
+    setPrivacyNote(null);
+    try {
+      if (enable) {
+        if (!await requestAIConsent(user.id, true)) return;
+        setPrivacyNote('Recording is enabled. Tap Record when you’re ready.');
+      } else {
+        const saved = await withdrawAIConsent(user.id);
+        setPrivacyNote(saved
+          ? 'Recording and new uploads are paused on this device. Audio already sent may still be processed.'
+          : 'Approval removed. Storage is full, so setup may appear again when you reopen Mirra.');
+      }
+      setPrivacyReadFailed(false);
+      setPrivacy({ completed: true, recording: enable, ai: enable });
+    } catch {
+      setPrivacyNote('Couldn’t update your choice. Please try again.');
+    } finally {
+      setChangingPrivacy(false);
+    }
+  }
   return (
-    <Modal visible={visible} transparent animationType="slide" onRequestClose={() => { if (!saving) onClose(); }}>
+    <Modal visible={visible} transparent animationType="slide" onRequestClose={() => { if (!saving && !changingPrivacy) onClose(); }}>
       <View style={styles.sheetScrim}>
         <ScrollView style={{ flexGrow: 0, maxHeight: '90%' }} contentContainerStyle={styles.sheet}>
           <View style={styles.sheetGrabber} />
@@ -238,12 +277,12 @@ function SettingsSheet({
                 <Serif style={styles.sheetTitle}>{settingsTitle(panel)}</Serif>
               </View>
             </View>
-            <Pressable accessibilityRole="button" disabled={saving} onPress={onClose} hitSlop={10} style={styles.closeButton}>
+            <Pressable accessibilityRole="button" disabled={saving || changingPrivacy} onPress={onClose} hitSlop={10} style={styles.closeButton}>
               <Body style={styles.closeText}>Done</Body>
             </Pressable>
           </View>
 
-          {loading ? (
+          {loading && panel !== 'privacy' ? (
             <View style={styles.sheetLoading}>
               <ActivityIndicator color={colors.terracotta} />
             </View>
@@ -272,41 +311,42 @@ function SettingsSheet({
             </View>
           ) : null}
 
-          {!loading && panel === 'privacy' ? (
+          {panel === 'privacy' ? (
             <View style={styles.sheetBody}>
-              <SwitchRow
-                label="Save transcripts"
-                hint="Keep future transcripts with each debrief."
-                value={settings.saveTranscripts}
-                onChange={(value) => onChange({ saveTranscripts: value })}
-              />
-              <SwitchRow
-                label="Use transcript in Reflect"
-                hint="Send short excerpts to OpenAI for context."
-                value={settings.includeTranscriptInReflect}
-                onChange={(value) => onChange({ includeTranscriptInReflect: value })}
-              />
+              {!loading && <>
+                <SwitchRow
+                  label="Save transcripts"
+                  hint="Keep future transcripts with each debrief."
+                  value={settings.saveTranscripts}
+                  onChange={(value) => onChange({ saveTranscripts: value })}
+                />
+                <SwitchRow
+                  label="Use transcript in Reflect"
+                  hint="Send short excerpts to OpenAI for context."
+                  value={settings.includeTranscriptInReflect}
+                  onChange={(value) => onChange({ includeTranscriptInReflect: value })}
+                />
+              </>}
               <View style={styles.factBox}>
                 <Body style={styles.factTitle}>Privacy & AI</Body>
                 <Body style={styles.factText}>{AI_DISCLAIMER}</Body>
-                <Body style={[styles.factTitle, { marginTop: 14 }]}>Before you record</Body>
-                <Body style={styles.factText}>{RECORDING_NOTICE}</Body>
+                {privacy?.recording && <>
+                  <Body style={[styles.factTitle, { marginTop: 14 }]}>Before you record</Body>
+                  <Body style={styles.factText}>{RECORDING_NOTICE}</Body>
+                </>}
               </View>
-              <Pressable accessibilityRole="button" disabled={!user || withdrawing} style={styles.helpAction}
-                onPress={async () => {
-                  if (!user || withdrawing) return;
-                  setWithdrawing(true);
-                  try {
-                    await withdrawAIConsent(user.id);
-                    setPrivacyNote('New uploads are paused on this device. Audio already sent may still be processed. You’ll review both choices before recording again.');
-                  } catch {
-                    setPrivacyNote('Could not withdraw consent. Please try again.');
-                  } finally {
-                    setWithdrawing(false);
-                  }
-                }}>
-                <Body style={styles.optionLabel}>Withdraw AI consent</Body>
-              </Pressable>
+              {privacy && !privacy.recording && (
+                <Pressable accessibilityRole="button" disabled={changingPrivacy} style={styles.helpAction}
+                  onPress={() => void changePrivacy(true)}>
+                  <Body style={styles.optionLabel}>Enable recording and AI</Body>
+                </Pressable>
+              )}
+              {(privacy?.ai || privacyReadFailed) && (
+                <Pressable accessibilityRole="button" disabled={changingPrivacy} style={styles.helpAction}
+                  onPress={() => void changePrivacy(false)}>
+                  <Body style={styles.optionLabel}>Withdraw AI consent</Body>
+                </Pressable>
+              )}
               {privacyNote ? <Body accessibilityRole="alert" style={styles.factText}>{privacyNote}</Body> : null}
             </View>
           ) : null}
@@ -612,7 +652,7 @@ export function ProfileScreen() {
         <Eyebrow style={{ marginBottom: 6 }}>Settings</Eyebrow>
         <Card style={styles.settingsCard}>
           <SettingRow label="Your conversation goal" disabled={!settingsReady} hint={settingsReady ? coachingGoalLabel(settings.coachingGoal) : settingsHint} onPress={() => setActivePanel('goal')} />
-          <SettingRow label="Voice & privacy" disabled={!settingsReady} hint={settingsReady ? privacyHint(settings) : settingsHint} onPress={() => setActivePanel('privacy')} />
+          <SettingRow label="Voice & privacy" hint={settingsReady ? privacyHint(settings) : 'Recording and AI on this device'} onPress={() => setActivePanel('privacy')} />
           <SettingRow label="Coaching tone" disabled={!settingsReady} hint={settingsReady ? toneLabel[settings.coachingTone] : settingsHint} onPress={() => setActivePanel('coaching')} />
           <SettingRow label="Help & feedback" hint="Contact, issues, privacy" onPress={() => setActivePanel('help')} isLast />
         </Card>

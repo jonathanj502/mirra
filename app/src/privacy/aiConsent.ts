@@ -3,13 +3,22 @@ import { Alert, Platform } from 'react-native';
 
 export const AI_DISCLAIMER = 'We don’t sell your data. Mirra shares audio, transcripts, metrics, and chats with OpenAI for coaching. You control transcript saving.';
 export const RECORDING_NOTICE = 'You’re responsible for following local recording laws. Some places require everyone’s consent. Before each recording, tell everyone and get their permission to record and share the full conversation with Mirra and OpenAI for analysis.';
-const BACKGROUND_NOTICE = 'Recording continues when your screen locks. Tap Stop to finish.';
+export const BACKGROUND_NOTICE = 'Recording continues when your screen locks. Tap Stop to finish.';
 // Older values approved AI use, but never acknowledged the recording disclosure.
 const RECORDING_ACK = 'recording-ack-v1';
-const AI_ALLOWED = new Set(['allowed', 'recording', RECORDING_ACK]);
+const PAUSED = 'off';
+const AI_ONLY = 'setup-ai-only-v1';
+const AI_ALLOWED = new Set(['allowed', 'recording', RECORDING_ACK, AI_ONLY]);
 
 // Consent is per account on this device. Bump the version if data use changes.
 const consentKey = (userId: string) => `@mirra/ai-consent/v1/${userId}`;
+// A full device may allow removing an approval but fail to save even a short
+// opt-out. Remember only the refusal in memory, never a grant.
+const sessionPauses = new Set<string>();
+async function readChoice(userId: string) {
+  return sessionPauses.has(userId) ? PAUSED : AsyncStorage.getItem(consentKey(userId));
+}
+
 const pending = new Map<string, Promise<boolean>>();
 const listeners = new Set<(owner: string, allowed: boolean) => void>();
 
@@ -19,14 +28,40 @@ export function onAIConsentChange(listener: (owner: string, allowed: boolean) =>
   return () => { listeners.delete(listener); };
 }
 
+// Older AI-only choices never covered recording. Existing recording approvals
+// and a deliberate decision to skip setup both survive cold starts.
+export async function readConsent(userId: string) {
+  const saved = await readChoice(userId);
+  return {
+    completed: saved === RECORDING_ACK || saved === PAUSED || saved === AI_ONLY,
+    recording: saved === RECORDING_ACK,
+    ai: AI_ALLOWED.has(saved ?? ''),
+  };
+}
+
+export async function saveSetupChoice(userId: string, allow: boolean) {
+  const key = consentKey(userId);
+  try {
+    await AsyncStorage.setItem(key, allow ? RECORDING_ACK : PAUSED);
+    sessionPauses.delete(userId);
+  } catch (error) {
+    if (allow) throw error;
+    // Do not report success if an old approval could survive a restart.
+    await AsyncStorage.removeItem(key);
+    sessionPauses.add(userId);
+  }
+  listeners.forEach(notify => notify(userId, allow));
+  return !sessionPauses.has(userId);
+}
+
 export async function hasAIConsent(userId: string, recording = false): Promise<boolean> {
-  const saved = await AsyncStorage.getItem(consentKey(userId));
-  return recording ? saved === RECORDING_ACK : AI_ALLOWED.has(saved ?? '');
+  const state = await readConsent(userId);
+  return recording ? state.recording : state.ai;
 }
 
 async function confirmConsent(userId: string, recording: boolean): Promise<boolean> {
   const key = consentKey(userId);
-  const saved = await AsyncStorage.getItem(key);
+  const saved = await readChoice(userId);
   const allowed = AI_ALLOWED.has(saved ?? '');
   if (allowed && (!recording || saved === RECORDING_ACK)) return true;
 
@@ -45,8 +80,9 @@ async function confirmConsent(userId: string, recording: boolean): Promise<boole
       ], { cancelable: true, onDismiss: () => resolve(false) });
     });
   if (!accepted) return false;
-  await AsyncStorage.setItem(key, recording ? RECORDING_ACK : 'allowed');
-  if (!allowed) listeners.forEach(notify => notify(userId, true));
+  await AsyncStorage.setItem(key, recording ? RECORDING_ACK : saved === PAUSED ? AI_ONLY : 'allowed');
+  sessionPauses.delete(userId);
+  listeners.forEach(notify => notify(userId, true));
   return true;
 }
 
@@ -61,8 +97,11 @@ export function requestAIConsent(userId?: string, recording = false): Promise<bo
   return request;
 }
 
-export async function withdrawAIConsent(userId: string): Promise<void> {
+export async function withdrawAIConsent(userId: string, forgetSetup = false) {
   await pending.get(userId)?.catch(() => {});
+  if (!forgetSetup) return saveSetupChoice(userId, false);
   await AsyncStorage.removeItem(consentKey(userId));
+  sessionPauses.delete(userId);
   listeners.forEach(notify => notify(userId, false));
+  return true;
 }

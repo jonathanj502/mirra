@@ -854,7 +854,9 @@ test('AI consent requires explicit approval, survives restart per account, and c
   await flush();
   dialogs.at(-1).buttons[1].onPress();
   await failed;
-  assert.equal(saved.size, 1); // Only Bob's earlier approval remains.
+  assert.equal(saved.size, 2); // Alice's paused choice and Bob's earlier approval remain.
+  assert.equal((await restarted.readConsent('alice')).completed, true);
+  assert.equal(await restarted.hasAIConsent('alice'), false);
 
   storageFails = false;
   let allowWeb = false;
@@ -1153,6 +1155,72 @@ test('Record screen exposes Settings recovery and explains an interrupted microp
 });
 
 
+test('first-run setup remembers approvals and skips independently, including after AI-only opt-in and deletion', async () => {
+  const key = id => '@mirra/ai-consent/v1/' + id;
+  const db = new Map([[key('returning'), 'recording-ack-v1'], [key('legacy'), 'allowed']]);
+  let full = false;
+  let dialogs = 0;
+  const loadChoices = () => load('privacy/aiConsent.ts', {
+    '@react-native-async-storage/async-storage': {
+      getItem: async k => db.get(k) ?? null,
+      async setItem(k, value) {
+        if (full) throw new Error('Full');
+        db.set(k, value);
+      },
+      removeItem: async k => db.delete(k),
+    },
+    'react-native': { Platform: { OS: 'ios' }, Alert: { alert(_, __, actions) {
+      dialogs++;
+      actions[1].onPress();
+    } } },
+  });
+  const setup = loadChoices();
+  assert.equal((await setup.readConsent('returning')).completed, true);
+  assert.equal((await setup.readConsent('legacy')).completed, false);
+  assert.equal((await setup.readConsent('new')).completed, false);
+  const changes = [];
+  const stop = setup.onAIConsentChange((owner, allowed) => changes.push([owner, allowed]));
+  full = true;
+  await assert.rejects(setup.saveSetupChoice('new', true), /Full/);
+  assert.equal((await setup.readConsent('new')).completed, false);
+  assert.equal(changes.length, 0);
+  full = false;
+  await setup.saveSetupChoice('new', true);
+  await setup.saveSetupChoice('other', false);
+  assert.deepEqual(changes, [['new', true], ['other', false]]);
+  stop();
+  const restarted = loadChoices();
+  for (const id of ['new', 'returning']) {
+    assert.equal((await restarted.readConsent(id)).completed, true);
+    assert.equal(await restarted.hasAIConsent(id, true), true);
+    assert.equal(await restarted.requestAIConsent(id), true);
+  }
+  assert.equal((await restarted.readConsent('other')).completed, true);
+  assert.equal(await restarted.hasAIConsent('other', true), false);
+  assert.equal(await restarted.hasAIConsent('other'), false);
+  assert.equal(dialogs, 0);
+  assert.equal(await restarted.requestAIConsent('other'), true);
+  assert.equal(dialogs, 1);
+  assert.equal((await loadChoices().readConsent('other')).completed, true);
+  assert.equal(await restarted.hasAIConsent('other', true), false);
+  await restarted.withdrawAIConsent('new');
+  assert.equal((await loadChoices().readConsent('new')).completed, true);
+  assert.equal(await restarted.hasAIConsent('new', true), false);
+  await restarted.withdrawAIConsent('new', true);
+  assert.equal(db.has(key('new')), false);
+  assert.equal(await restarted.hasAIConsent('other'), true);
+  full = true;
+  assert.equal(await restarted.withdrawAIConsent('returning'), false);
+  assert.equal(await restarted.hasAIConsent('returning'), false);
+  assert.equal((await restarted.readConsent('returning')).completed, true);
+  assert.equal(await loadChoices().hasAIConsent('returning'), false);
+  assert.equal(await restarted.saveSetupChoice('guest', false), false);
+  assert.equal((await restarted.readConsent('guest')).completed, true);
+  assert.equal(await restarted.hasAIConsent('guest'), false);
+  assert.equal(await restarted.hasAIConsent('guest', true), false);
+  assert.equal(await loadChoices().hasAIConsent('guest'), false);
+});
+
 test('old AI and lock-screen choices require recording acknowledgement on every platform', async () => {
   for (const OS of ['web', 'android', 'ios']) {
     for (const legacy of ['recording', 'allowed']) {
@@ -1208,12 +1276,13 @@ test('denial, account switches, backgrounding and withdrawal during permission p
       react: state.react, 'react-native': { Platform: { OS: 'web' }, AppState: appState },
       '@/auth/AuthContext': { useAuth: () => ({ user: { id: owner } }) }, '@/api/http': http,
       '@/privacy/aiConsent': {
-        async requestAIConsent(id, recording) {
+        async requestAIConsent() { assert.fail('Record must never prompt for terms'); },
+        async hasAIConsent(id, recording) {
           assert.equal(recording, true);
+          if (calls.includes('prepare')) return scenario !== 'withdrawn';
           calls.push('consent');
           return scenario !== 'declined';
         },
-        async hasAIConsent(id, recording) { assert.equal(recording, true); return scenario !== 'withdrawn'; },
       },
       '@/storage/pendingRecordings': { recordingId: () => 'clip' },
       './usePendingRecordings': { usePendingRecordings: () => ({}) },

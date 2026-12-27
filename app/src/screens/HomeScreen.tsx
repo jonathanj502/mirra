@@ -157,6 +157,11 @@ export function HomeScreen() {
     : isRecording
       ? <>{focused && <RecordingTime />} · tap to stop</>
       : isStartingRecording ? 'Starting microphone…' : hasUnsavedRecording ? 'Tap to save recording' : 'Tap to record · works offline';
+  const recordingHint = hasUnsavedRecording ? 'Keep Mirra open until your recording is saved.'
+    : isSavingRecording || isStartingRecording ? 'Please keep Mirra open.'
+    : isRecordingPaused ? 'Save the audio captured before the interruption.'
+    : isRecording ? (Platform.OS === 'web' ? 'Keep this tab open while recording.' : 'You can lock your screen. Return here to stop and save.')
+    : null;
   const latest = listItems[0];
   const older = latest && !busy ? listItems.slice(1) : listItems;
 
@@ -203,14 +208,8 @@ export function HomeScreen() {
         <RecordButton size={172} recording={isRecording} unsaved={hasUnsavedRecording} loading={isSavingRecording || isStartingRecording}
           disabled={importing} onPress={handleRecord} />
         <Body style={[styles.heroHint, isRecording && !isRecordingPaused && styles.recordingHint]}>{heroHint}</Body>
-        <Body style={styles.consentHint}>
-          {hasUnsavedRecording ? 'Keep Mirra open until your recording is saved.'
-            : isSavingRecording || isStartingRecording ? 'Please keep Mirra open.'
-            : isRecordingPaused ? 'Save the audio captured before the interruption.'
-            : isRecording ? (Platform.OS === 'web' ? 'Keep this tab open while recording.' : 'You can lock your screen. Return here to stop and save.')
-            : 'Ask everyone before recording and sharing audio for AI analysis.'}
-        </Body>
-        <Body style={styles.consentHint}>Up to 24 hours per conversation · 2 GiB per file.</Body>
+        {recordingHint ? <Body style={styles.detailHint}>{recordingHint}</Body> : null}
+        <Body style={styles.detailHint}>Up to 24 hours per conversation · 2 GiB per file.</Body>
         {recordingNotice ? <Body accessibilityRole="alert" style={styles.audioError}>{recordingNotice}</Body> : null}
         {recordingError ? <Body accessibilityRole="alert" style={styles.audioError}>{recordingError}</Body> : null}
         {(needsMicrophoneSettings || needsNotificationSettings) && Platform.OS !== 'web' ? (
@@ -350,7 +349,7 @@ const styles = StyleSheet.create({
   recordBtnDisabled: { opacity: 0.72 },
   micIcon: { zIndex: 2, elevation: 2 },
   stopIcon: { zIndex: 2, width: 42, height: 42, borderRadius: 12, backgroundColor: '#fff' },
-  consentHint: { fontSize: 12, lineHeight: 18, color: colors.ink2, textAlign: 'center', maxWidth: 280 },
+  detailHint: { fontSize: 12, lineHeight: 18, color: colors.ink2, textAlign: 'center', maxWidth: 280 },
   heroHint: { marginTop: 18, textAlign: 'center', paddingHorizontal: 24, fontSize: 12.5, color: colors.muted, letterSpacing: 0.7, textTransform: 'uppercase', fontFamily: fonts.bodyMedium },
   recentSection: { paddingHorizontal: 24, paddingTop: 20 },
   byWeek: { flexDirection: 'row', alignItems: 'center', alignSelf: 'flex-start', gap: 6, minHeight: 44 },

@@ -9,7 +9,7 @@ const prefix = '@mirra/deleted-owner/';
 export async function cleanDeletedAccount(owner: string): Promise<boolean> {
   const key = prefix + owner;
   const marked = await AsyncStorage.setItem(key, '1').then(() => true, () => false);
-  const results = await Promise.allSettled([clearPendingRecordings(owner), withdrawAIConsent(owner)]);
+  const results = await Promise.allSettled([clearPendingRecordings(owner), withdrawAIConsent(owner, true)]);
   if (results.some(result => result.status === 'rejected')) {
     // Removing files above may have freed enough storage for a retry marker.
     if (!marked) await AsyncStorage.setItem(key, '1').catch(() => {});

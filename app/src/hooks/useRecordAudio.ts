@@ -4,7 +4,7 @@ import { AudioModule, RecordingPresets, RecordingStatus, setAudioModeAsync, setI
 import { friendlyErrorMessage } from '@/api/http';
 import { useAuth } from '@/auth/AuthContext';
 import { PendingRecording, recordingId } from '@/storage/pendingRecordings';
-import { hasAIConsent, requestAIConsent } from '@/privacy/aiConsent';
+import { hasAIConsent, onAIConsentChange } from '@/privacy/aiConsent';
 import { MAX_RECORDING_SECONDS } from '@/config/recording';
 import { getAudioDuration } from '@/utils/audioDuration';
 import { usePendingRecordings } from './usePendingRecordings';
@@ -63,6 +63,8 @@ function createClock() {
     },
   };
 }
+
+const RECORDING_OFF = 'Recording is off. Turn it on in You → Voice & privacy.';
 
 function useRecorderState() {
   const { user } = useAuth();
@@ -157,8 +159,8 @@ function useRecorderState() {
     const stillHere = () => currentOwner.current === user.id;
     let prepared = false;
     try {
-      if (!await requestAIConsent(user.id, true)) {
-        if (stillHere()) setNotice('Recording hasn’t started. Tap Record to review the disclosure again.');
+      if (!await hasAIConsent(user.id, true)) {
+        if (stillHere()) setNotice(RECORDING_OFF);
         return;
       }
       if (!stillHere()) return;
@@ -282,6 +284,13 @@ function useRecorderState() {
     setError(null);
     setNotice(null);
   }, [user?.id]);
+
+  useEffect(() => {
+    if (notice !== RECORDING_OFF || !user) return;
+    return onAIConsentChange((owner, allowed) => {
+      if (owner === user.id && allowed) setNotice(current => current === RECORDING_OFF ? null : current);
+    });
+  }, [notice, user?.id]);
 
   const hasRetry = !!user && unsaved.current.has(user.id);
   const toggleRecording = () => activeRecording.current || hasRetry ? stopRecording() : startRecording();

@@ -136,6 +136,10 @@ try {
     }
     if (origin === backend) {
       if (pathname === '/auth/status') return json({ email_signup_ready: true, email_enabled: true });
+      if (pathname === '/profile/summary') return json({
+        total_conversations: 1, total_minutes: 12, average_questions: 4, talk_listen_percent: 42,
+        used_this_month: 1, remaining: 4, resets_at: new Date(Date.now() + 604800000).toISOString(),
+      });
       if (pathname === '/settings') return json({ coaching_goal: 'general', save_transcripts: true });
       if (pathname === '/analytics/progress') return json({
         weeks: bytes ? [week, { ...week, week_key: '2026-06-29', label: 'Jun 29 - Jul 5' }] : [],
@@ -208,14 +212,18 @@ try {
   await click('Resend confirmation');
   await waitText(/Check your inbox and spam/);
   await page.goto(base + '/?code=synthetic-code');
-  await click('Start recording');
-  await waitText(/Recording hasn’t started/);
+  await waitText(/Welcome to/);
+  await waitText(/everyone’s consent/);
   assert.deepEqual(exchanged, ['synthetic-code']);
+  assert.equal(await button('Start recording').count(), 0);
   assert.equal(await page.evaluate(() => window.micRequests), 0);
-  assert.match(prompts[0], /everyone/);
-  assert.equal(await button('Stop recording').count(), 0);
-
-  accept = true;
+  await click('I understand and allow AI');
+  await button('Start recording').waitFor();
+  assert.equal(await page.evaluate(() => window.micRequests), 0);
+  assert.equal(await page.getByText(/Ask everyone before|everyone’s consent/).count(), 0);
+  assert.equal(prompts.length, 0);
+  await page.reload();
+  await button('Start recording').waitFor();
   await click('Start recording');
   await button('Stop recording').waitFor();
   assert.ok(await page.evaluate(() => window.micRequests > 0));
@@ -234,7 +242,7 @@ try {
   await page.reload();
   await waitText(/Ask about their day/);
   assert.ok(uploadedId && bytes > 0);
-  assert.equal(prompts.length, 2);
+  assert.equal(prompts.length, 0);
   await click('Open latest debrief');
   await click('Read saved transcript');
   await click('Next');
@@ -283,7 +291,25 @@ try {
   await waitText('Choose a new password.');
   await page.getByLabel('New password').fill('changed-for-fixture');
   await click('Save new password');
+  await click('Continue without AI');
   await button('Start recording').waitFor();
+  await page.reload();
+  await click('Start recording');
+  await waitText(/Recording is off/);
+  assert.equal(await page.evaluate(() => window.micRequests), 0);
+  assert.equal(prompts.length, 0);
+  await page.getByRole('tab', { name: 'You' }).click();
+  await page.getByRole('button', { name: /Voice & privacy/ }).click();
+  accept = true;
+  await click('Enable recording and AI');
+  await waitText(/Recording is enabled/);
+  assert.equal(prompts.length, 1, 'Only explicit re-enabling in settings can reopen the disclosure');
+  assert.match(prompts[0], /everyone’s consent/);
+  assert.equal(await page.evaluate(() => window.micRequests), 0);
+  await click('Done');
+  await page.getByRole('tab', { name: 'Record', exact: true }).click();
+  await button('Start recording').waitFor();
+  assert.equal(await page.getByText(/Recording is off/).count(), 0);
   assert.deepEqual(exchanged, ['synthetic-code', 'reset-test']);
   assert.equal(savedPassword, 'changed-for-fixture');
 
@@ -302,6 +328,7 @@ try {
   await button('Stop recording').waitFor();
   await waitText(/^0:0[1-9] · tap to stop$/i);
   assert.equal(await page.getByText(/^0:0[1-9] · tap to stop$/i).count(), 1, 'Only the focused screen renders a clock');
+  assert.equal(prompts.length, 1, 'Subsequent recordings do not prompt');
   const failedAgain = page.waitForRequest(request => request.url() === backend + '/recordings');
   await click('Stop recording');
   await failedAgain;
@@ -335,8 +362,42 @@ try {
   await waitText('Weekly fixture reply');
   await click('Clear chat');
   await page.getByText('Weekly fixture reply').waitFor({ state: 'hidden' });
+  // Withdrawal also survives a new session and never prompts on Record.
+  await page.goto(base);
+  await page.getByRole('tab', { name: 'You' }).click();
+  await page.getByRole('button', { name: /Voice & privacy/ }).click();
+  await click('Withdraw AI consent');
+  await waitText(/Recording and new uploads are paused/);
+  await click('Done');
+  const dialogsBefore = prompts.length;
+  await page.goto(base);
+  await click('Start recording');
+  await waitText(/Recording is off/);
+  assert.equal(prompts.length, dialogsBefore);
+  assert.equal(await page.evaluate(() => window.micRequests), 0);
+
+  // A failed write must never grant access or lock the user out of history.
+  await page.evaluate(id => localStorage.removeItem('@mirra/ai-consent/v1/' + id), user.id);
+  await page.addInitScript(() => {
+    const set = Storage.prototype.setItem;
+    Storage.prototype.setItem = function (key, value) {
+      if (key.startsWith('@mirra/ai-consent/')) throw new DOMException('Storage full', 'QuotaExceededError');
+      return set.call(this, key, value);
+    };
+  });
+  await page.goto(base);
+  await click('I understand and allow AI');
+  await waitText(/Couldn’t save your choice/);
+  assert.equal(await button('Start recording').count(), 0);
+  await click('Continue without AI');
+  await waitText(/enough space to remember/);
+  await click('Continue');
+  await click('Start recording');
+  await waitText(/Recording is off/);
+  assert.equal(await page.evaluate(() => window.micRequests), 0);
+  assert.equal(prompts.length, dialogsBefore);
   assert.deepEqual(errors, []);
-  console.log('PASS signup, recovery, disclosure, cross-tab recording, offline retry, debrief, transcript, discard, private search, matched passages and weekly coaching.');
+  console.log('PASS signup, recovery, once-only setup, withdrawal, full storage, cross-tab recording, offline retry, debrief, transcript, discard, private search, matched passages and weekly coaching.');
 } finally {
   await browser.close();
 }

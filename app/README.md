@@ -60,7 +60,7 @@ Install `supabase/migrations/20261227000100_conversation_memory.sql` after the e
 
 ## Offline recording and recovery
 
-On first use, acknowledge responsibility for participant permission and allow AI processing on this device. Grant microphone access and, on Android 13+, recording notifications. Subsequent taps start and stop recording offline, even with an expired cached access token. Stopping a recording saves its audio and original timestamp on the device before any upload. Multiple recordings can wait in the queue shown on the Record tab.
+After the first sign-in for each account on this device, Mirra shows the recording and AI disclosure. Either choice is remembered. An existing recording acknowledgement skips setup. “Continue without AI” leaves recording off. Change this in **You → Voice & privacy**. Record never reopens setup. On the first tap after approval, grant microphone access and, on Android 13+, recording notifications. Subsequent taps start and stop recording offline, even with an expired cached access token. Stopping a recording saves its audio and original timestamp on the device before any upload. Multiple recordings can wait in the queue shown on the Record tab.
 
 `RecordingProvider` lives above the routes. Its queue restores at launch and uploads serially with refreshed credentials for the recording's original account. Native audio lives in the app's documents directory; web audio and metadata are committed together in IndexedDB. Failed uploads keep their audio. A successful server acknowledgement removes the local copy. Each recording has a stable ID, so a repeated request returns its existing debrief without another usage charge.
 
