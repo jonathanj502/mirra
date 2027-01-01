@@ -36,15 +36,26 @@ test('EAS archive excludes credentials and native output while preserving monore
 test('production builds reject development endpoints and privileged keys', () => {
   const source = readFileSync(new URL('../app.config.ts', import.meta.url), 'utf8');
   const { outputText } = ts.transpileModule(source, { compilerOptions: { module: ts.ModuleKind.CommonJS } });
-  const valid = { EAS_BUILD_PROFILE: 'production', EXPO_PUBLIC_SUPABASE_URL: 'https://example.supabase.co',
+  const valid = { EAS_BUILD_PROFILE: 'production', MIRRA_IOS_BUNDLE_IDENTIFIER: 'org.fixture.mirra', EXPO_PUBLIC_SUPABASE_URL: 'https://example.supabase.co',
     EXPO_PUBLIC_MIRRA_BACKEND_URL: 'https://api.mirra.app', EXPO_PUBLIC_WEBSITE_URL: 'https://sheanrahman192.github.io/mirra',
     EXPO_PUBLIC_SUPABASE_ANON_KEY: 'sb_publishable_' + 'x'.repeat(31) };
   const run = env => {
     const exports = {};
     new Function('exports', 'process', 'require', outputText)(exports, { env }, createRequire(new URL('../app.config.ts', import.meta.url)));
-    return exports.default({ config: {} });
+    return exports.default({ config: { ios: { bundleIdentifier: 'com.mirra.app', supportsTablet: false }, android: { package: 'com.mirra.app' } } });
   };
   assert.equal(run(valid).name, 'Mirra');
+  const iosRelease = { ...valid, EAS_BUILD_PLATFORM: 'ios', MIRRA_IOS_BUNDLE_IDENTIFIER: undefined };
+  assert.throws(() => run(iosRelease), /registered iOS bundle ID/);
+  assert.throws(() => run({ ...iosRelease, EAS_BUILD_PROFILE: undefined, EAS_BUILD_PLATFORM: undefined, MIRRA_RELEASE_BUILD: '1' }), /registered iOS bundle ID/);
+  for (const bad of ['', 'COM.MIRRA.APP', 'com..test', 'org.invalid.*', 'org.app bad']) {
+    assert.throws(() => run({ ...iosRelease, MIRRA_IOS_BUNDLE_IDENTIFIER: bad }), /registered iOS bundle ID/);
+  }
+  const configured = run({ ...iosRelease, MIRRA_IOS_BUNDLE_IDENTIFIER: 'org.fixture.mirra' });
+  assert.equal(configured.ios.bundleIdentifier, 'org.fixture.mirra');
+  assert.equal(configured.ios.supportsTablet, false);
+  assert.equal(configured.android.package, 'com.mirra.app');
+  assert.equal(run({ ...iosRelease, EAS_BUILD_PLATFORM: 'android' }).android.package, 'com.mirra.app');
   for (const url of ['http://192.168.1.2:8000', 'https://localhost', 'https://[::1]', 'https://[2001:db8::1]', 'https://host', 'https://host.local.', 'https://api.example.com', 'https://api.mirra.app?', 'https://203.0.113.7', 'https://api.invalid', 'https://user:secret@api.mirra.app']) {
     assert.throws(() => run({ ...valid, EXPO_PUBLIC_MIRRA_BACKEND_URL: url }), /public HTTPS/);
   }

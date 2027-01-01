@@ -2,7 +2,7 @@
 
 Updated September 18, 2026. **Prelaunch; not approved for public app distribution.** This record distinguishes implemented controls from external setup and physical-device evidence. A working web preview is not an iOS release test.
 
-As of September 16, website copy uses the owner's explicit assumption that both iPhone and Android apps are available (`website/release.json` → `iphoneAvailable` and `androidAvailable`). This is a copy premise, not verified store-release evidence. Store destinations remain unverified, so `appStoreUrl` and `playStoreUrl` stay empty and no download links are invented. Operator/privacy approval, web deletion and backend readiness retain their actual configuration. Apple's September 15 public US lookup for `com.mirra.app` returned an unrelated app, Mirra Support (`id6755451137`); confirm an owned bundle identifier and listing before a native release. Do not link to that unrelated product.
+The website now starts in prelaunch mode. Set each availability flag only after the corresponding listing goes live. Store destinations remain unverified, so `appStoreUrl` and `playStoreUrl` stay empty and no download links are invented. Operator/privacy approval, web deletion and backend readiness retain their actual configuration. Apple's September 15 public US lookup for `com.mirra.app` returned an unrelated app, Mirra Support (`id6755451137`); confirm an owned bundle identifier and listing before a native release. Do not link to that unrelated product.
 
 The user selected main `64db03b` for the combined beta. Current integration and
 physical-device gates are tracked in [testflight-acceptance.md](testflight-acceptance.md),

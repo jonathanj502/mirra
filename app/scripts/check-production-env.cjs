@@ -1,4 +1,4 @@
-const { productionErrors, verifyBundle } = require('./production-config.cjs');
+const { productionErrors, iosIdentifier, verifyBundle } = require('./production-config.cjs');
 
 // Match Expo's .env loading for local checks. EAS supplies production variables.
 process.env.NODE_ENV = 'production';
@@ -6,6 +6,12 @@ require('@expo/env').load(process.cwd());
 
 const errors = productionErrors(process.env);
 if (errors.length) throw new Error(errors.join('\n'));
+if (process.env.PLATFORM_NAME === 'iphoneos' && process.env.ACTION === 'install') {
+  const expected = iosIdentifier(process.env, require('../app.json').expo.ios?.bundleIdentifier);
+  if (process.env.PRODUCT_BUNDLE_IDENTIFIER !== expected) {
+    throw new Error('The iPhone archive has a different bundle identifier. Regenerate the native project with the registered ID.');
+  }
+}
 
 if (process.argv[2]) {
   const { readFileSync, readdirSync, statSync } = require('node:fs');

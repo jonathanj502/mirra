@@ -21,7 +21,7 @@ test('promotional actions lead to stores only when available, with consistent av
     const pages = new Map();
     runInNewContext(source, {
       readFileSync: (path, encoding) => path === join(root, 'release.json')
-        ? JSON.stringify({ ...originalConfig, iphoneAvailable, androidAvailable, appStoreUrl, playStoreUrl }) : readFileSync(path, encoding),
+        ? JSON.stringify({ ...originalConfig, privacyApproved: false, iphoneAvailable, androidAvailable, appStoreUrl, playStoreUrl }) : readFileSync(path, encoding),
       writeFileSync: (path, content) => pages.set(path, content), mkdirSync() {}, copyFileSync() {},
       join, dirname, fileURLToPath, createHash, URL, buildUrl: new URL('./build.mjs', import.meta.url).href,
       console: { log() {} },

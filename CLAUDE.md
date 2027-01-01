@@ -6,6 +6,10 @@ Verify implementation details against the code before relying on descriptions of
 
 Never use em dashes in new or revised copy, generated coaching, or user-facing responses. Coaching examples must be supported by relevant research and conversation context; do not present speaking ratios, question counts, pauses, or confidence phrases as universal rules. See `docs/WEBSITE-CONTENT-REVIEW.md` for sources and limits.
 
+## iPhone store checks
+
+Run `npm run check:store` in `app` with the registered `MIRRA_IOS_BUNDLE_IDENTIFIER` and production public configuration. The iOS override leaves Android unchanged. A public App Store lookup cannot establish ownership. Use the same ID during prebuild and archive. The check verifies both Supabase's public signup policy and the API status. The website defaults to prelaunch until store listings are confirmed.
+
 ## Current release checkpoint (2026-09-18)
 
 The user has set TestFlight aside for now. Defer Apple enrollment, TestFlight

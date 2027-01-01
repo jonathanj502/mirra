@@ -13,8 +13,9 @@ if (local || process.env.EAS_BUILD_PROFILE === 'production') {
   const config = JSON.parse(readFileSync(new URL('../../website/release.json', import.meta.url), 'utf8'));
   const problems = [...validators.productionErrors(process.env, config), ...await releaseProblems(config)];
   const { ios } = JSON.parse(readFileSync(new URL('../app.json', import.meta.url), 'utf8')).expo;
-  if (process.env.EAS_BUILD_PLATFORM !== 'android' && (!ios.bundleIdentifier || ios.bundleIdentifier === 'com.mirra.app')) {
-    problems.push('Set the verified Apple team bundle identifier in app.json. The current identifier belongs to an existing listing.');
+  if (local || process.env.EAS_BUILD_PLATFORM !== 'android') {
+    try { validators.iosIdentifier(process.env, ios?.bundleIdentifier); }
+    catch (error) { problems.push(error.message); }
   }
   if (problems.length) {
     console.error('Store build blocked\n- ' + problems.join('\n- '));

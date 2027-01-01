@@ -35,6 +35,14 @@ test('production builds reject missing/local endpoints and privileged keys befor
   assert.equal(check({ EXPO_PUBLIC_SUPABASE_ANON_KEY: anon }).status, 0);
 });
 
+test('device archives must use the selected Apple ID even if the native project is stale', () => {
+  const archive = { PLATFORM_NAME: 'iphoneos', ACTION: 'install', MIRRA_IOS_BUNDLE_IDENTIFIER: 'org.fixture.mirra' };
+  assert.equal(check({ ...archive, PRODUCT_BUNDLE_IDENTIFIER: 'org.fixture.mirra' }).status, 0);
+  assert.match(check({ ...archive, PRODUCT_BUNDLE_IDENTIFIER: 'com.mirra.app' }).stderr, /different bundle identifier/);
+  assert.match(check({ ...archive, MIRRA_IOS_BUNDLE_IDENTIFIER: 'com.mirra.app', PRODUCT_BUNDLE_IDENTIFIER: 'com.mirra.app' }).stderr, /different app/);
+  assert.equal(check({ ...archive, PLATFORM_NAME: 'iphonesimulator' }).status, 0);
+});
+
 test('Xcode release bundling rejects development endpoints even when skipping was requested', () => {
   const source = readFileSync(new URL('../plugins/withRecordingService.js', import.meta.url), 'utf8');
   const phase = { name: '"Bundle React Native code and images"', shellScript: JSON.stringify(

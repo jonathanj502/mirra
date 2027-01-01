@@ -15,6 +15,7 @@ function service(overrides = {}) {
     const page = url.replace(/^https:\/\/[^/]+\//, '');
     const value = overrides[page] ?? {
       'release.json': site, ready: { status: 'ready' },
+      'auth/v1/settings': { external: { email: true }, disable_signup: false, mailer_autoconfirm: false },
       'auth/status': { email_signup_ready: true, email_enabled: true, username_password_ready: true },
       'support.html': 'Here when you need a hand mailto:support@mirra.app',
       'privacy.html': 'Privacy Policy Search words mailto:support@mirra.app',
@@ -38,6 +39,33 @@ test('public checks accept current pages and auth only when each is complete', a
     assert.ok(problems[0].includes(page));
     assert.ok(!problems[0].includes(site.supabasePublishableKey));
   }
+});
+
+test('a healthy backend cannot conceal a disabled, auto-confirming or unreachable app auth project', async () => {
+  const settings = { external: { email: true }, disable_signup: false, mailer_autoconfirm: false };
+  for (const policy of [{}, { external: {} }, { disable_signup: true }, { mailer_autoconfirm: true }, null]) {
+    const requests = [];
+    const problems = await releaseProblems(site, async (url, options) => {
+      requests.push({ url, options });
+      if (url.endsWith('/auth/v1/settings')) {
+        if (policy === null) throw new Error('unavailable');
+        return Response.json(Object.keys(policy).length ? { ...settings, ...policy } : {});
+      }
+      return service()(url, options);
+    });
+    const keyed = requests.filter(r => r.options.headers?.apikey);
+    assert.equal(keyed.length, 1);
+    assert.equal(keyed[0].url, site.supabaseUrl + '/auth/v1/settings');
+    assert.equal(keyed[0].options.redirect, 'error');
+    assert.equal(keyed[0].options.headers.apikey, site.supabasePublishableKey);
+    assert.deepEqual(problems, ['auth/v1/settings is unreachable, incomplete or out of date']);
+  }
+  let sent = false;
+  await releaseProblems({ ...site, supabasePublishableKey: 'sb_secret_do_not_send' }, async (url, options) => {
+    sent ||= Boolean(options.headers?.apikey);
+    return service()(url, options);
+  });
+  assert.equal(sent, false);
 });
 
 test('unapproved operator, contact, legal or retention details block a store release', async () => {

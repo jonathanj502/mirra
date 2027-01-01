@@ -10,19 +10,29 @@ export async function releaseProblems(config, get = fetch, published = false) {
   if (config.privacyApproved !== true) problems.push('Privacy/operator review is not complete');
   if (config.supportEmail && (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(config.supportEmail) ||
     !validators.publicEndpoint('https://' + config.supportEmail.split('@')[1]))) problems.push('Support email is invalid');
-  if (!validators.publicEndpoint(config.supabaseUrl) || !validators.publicKey(config.supabasePublishableKey)) {
+  const authConfigured = validators.publicEndpoint(config.supabaseUrl) && validators.publicKey(config.supabasePublishableKey);
+  if (!authConfigured) {
     problems.push('Public authentication configuration is missing or invalid');
   }
-  async function check(base, resource, verify) {
+  async function check(base, resource, verify, headers) {
     try {
       const response = await get(base.replace(/\/+$/, '') + '/' + resource, {
-        signal: AbortSignal.timeout(15000), redirect: 'error', cache: 'no-store',
+        signal: AbortSignal.timeout(15000), redirect: 'error', cache: 'no-store', headers,
       });
       if (response.ok && await verify(response)) return;
     } catch { /* Do not log private project values or network error bodies. */ }
     problems.push(resource + ' is unreachable, incomplete or out of date');
   }
   const tasks = [];
+  // Exercise the exact project and public key used by the app. The API's
+  // settings alone cannot show whether this client can reach that project.
+  if (authConfigured) {
+    tasks.push(check(config.supabaseUrl, 'auth/v1/settings', async r => {
+      const policy = await r.json();
+      return policy?.external?.email === true && policy.disable_signup === false &&
+        policy.mailer_autoconfirm === false;
+    }, { apikey: config.supabasePublishableKey }));
+  }
   if (!validators.publicEndpoint(config.backendUrl)) problems.push('backendUrl requires a public HTTPS service');
   else {
     tasks.push(check(config.backendUrl, 'ready', async r => (await r.json()).status === 'ready'));
