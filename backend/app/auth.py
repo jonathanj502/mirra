@@ -1,9 +1,11 @@
-import httpx
 from threading import Lock
 from time import monotonic
+
+import httpx
+import jwt
 from fastapi import Depends, HTTPException, status
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
-from jose import ExpiredSignatureError, JWTError, jwt
+from jwt import ExpiredSignatureError, InvalidTokenError, PyJWTError
 
 from app.config import settings
 
@@ -39,30 +41,48 @@ def _get_jwks(kid: str | None = None) -> dict:
     return _jwks
 
 
+def _verification_key(jwks: dict, kid: str | None):
+    # Only public signing keys from this project's configured endpoint.
+    # A legacy token without a key ID must have one unambiguous candidate.
+    keys = [key for key in jwks['keys']
+            if key.get('kty') == 'EC' and key.get('crv') == 'P-256'
+            and key.get('use', 'sig') == 'sig' and key.get('alg', 'ES256') == 'ES256']
+    if not keys:
+        raise ValueError('No supported signing keys')
+    if kid is not None:
+        keys = [key for key in keys if key.get('kid') == kid]
+    if len(keys) != 1:
+        raise InvalidTokenError('Signing key unavailable')
+    return jwt.PyJWK.from_dict(keys[0], algorithm='ES256').key
+
+
 def verify_token(credentials: HTTPAuthorizationCredentials = Depends(_bearer)) -> str:
     try:
         header = jwt.get_unverified_header(credentials.credentials)
         if header.get('alg') != 'ES256':
-            raise JWTError('Unsupported signing algorithm')
-    except JWTError as exc:
+            raise InvalidTokenError('Unsupported signing algorithm')
+    except (PyJWTError, ValueError, TypeError) as exc:
         raise HTTPException(status_code=401, detail='Invalid token') from exc
     try:
-        jwks = _get_jwks(header.get('kid'))
-    except (httpx.HTTPError, ValueError) as exc:
+        kid = header.get('kid')
+        key = _verification_key(_get_jwks(kid), kid)
+    except InvalidTokenError as exc:
+        raise HTTPException(status_code=401, detail='Invalid token') from exc
+    except (httpx.HTTPError, PyJWTError, ValueError, TypeError) as exc:
         raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail="Auth service unavailable") from exc
 
     try:
         payload = jwt.decode(
             credentials.credentials,
-            jwks,
+            key,
             algorithms=["ES256"],
             audience="authenticated",
             issuer=f"{settings.supabase_url.rstrip('/')}/auth/v1",
-            options={"require_exp": True, "require_aud": True, "require_iss": True},
+            options={"require": ["exp", "aud", "iss", "sub"]},
         )
     except ExpiredSignatureError:
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Token expired")
-    except JWTError:
+    except (PyJWTError, ValueError, TypeError):
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid token")
 
     user_id: str | None = payload.get("sub")

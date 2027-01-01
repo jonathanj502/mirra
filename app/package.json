@@ -3,7 +3,7 @@
   "version": "1.0.0",
   "main": "entry.js",
   "scripts": {
-    "postinstall": "node scripts/ios-audio.cjs",
+    "postinstall": "node scripts/query-parser.cjs && node scripts/ios-audio.cjs",
     "start": "expo start",
     "android": "expo run:android",
     "ios": "expo run:ios",
@@ -19,26 +19,26 @@
   "dependencies": {
     "@expo-google-fonts/instrument-serif": "^0.4.1",
     "@expo-google-fonts/inter": "^0.4.2",
-    "@expo/metro-runtime": "~57.0.15",
+    "@expo/metro-runtime": "~57.0.19",
     "@react-native-async-storage/async-storage": "2.2.0",
     "@supabase/supabase-js": "^2.110.0",
     "babel-preset-expo": "~57.0.0",
-    "expo": "~57.0.23",
-    "expo-asset": "~57.0.17",
+    "expo": "~57.0.34",
+    "expo-asset": "~57.0.22",
     "expo-audio": "57.0.5",
-    "expo-auth-session": "~57.0.12",
+    "expo-auth-session": "~57.0.17",
     "expo-blur": "~57.0.3",
-    "expo-constants": "~57.0.18",
+    "expo-constants": "~57.0.25",
     "expo-crypto": "~57.0.3",
-    "expo-document-picker": "~57.0.2",
+    "expo-document-picker": "~57.0.3",
     "expo-file-system": "~57.0.7",
     "expo-font": "~57.0.4",
     "expo-linear-gradient": "~57.0.2",
-    "expo-linking": "~57.0.10",
+    "expo-linking": "~57.0.14",
     "expo-network": "~57.0.2",
-    "expo-router": "~57.0.21",
-    "expo-sharing": "~57.0.20",
-    "expo-splash-screen": "~57.0.9",
+    "expo-router": "~57.0.32",
+    "expo-sharing": "~57.0.27",
+    "expo-splash-screen": "~57.0.12",
     "expo-status-bar": "~57.0.1",
     "expo-system-ui": "~57.0.4",
     "expo-web-browser": "~57.0.3",
@@ -63,6 +63,27 @@
   },
   "private": true,
   "overrides": {
-    "postcss": "8.5.28"
+    "postcss": "8.5.28",
+    "react-native-svg": {
+      "css-select": "7.0.0"
+    },
+    "query-string": {
+      "decode-uri-component": "0.5.1"
+    },
+    "@expo/cli": {
+      "glob": "15.0.21"
+    },
+    "@expo/config": {
+      "glob": "15.0.21"
+    },
+    "@expo/config-plugins": {
+      "glob": "15.0.21"
+    },
+    "@expo/metro-config": {
+      "glob": "15.0.21"
+    },
+    "@expo/fingerprint": {
+      "minimatch": "11.0.33"
+    }
   }
 }

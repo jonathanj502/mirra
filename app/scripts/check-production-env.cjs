@@ -6,6 +6,7 @@ require('@expo/env').load(process.cwd());
 
 const errors = productionErrors(process.env);
 if (errors.length) throw new Error(errors.join('\n'));
+require('./query-parser.cjs').prepareQueryParser(true);
 if (process.platform === 'darwin' && process.env.PLATFORM_NAME?.startsWith('iphone')) {
   require('./ios-audio.cjs').prepareIOSAudio(undefined, true);
 }

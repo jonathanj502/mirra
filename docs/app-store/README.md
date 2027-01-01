@@ -32,11 +32,14 @@ Use `/health` as the process check. Keep release verification separate with `/re
 
 ## Reproduce from the repository
 
-Use Node 22 or later. From `app`, install from the lockfile and use matching public values for `EXPO_PUBLIC_MIRRA_BACKEND_URL`, `EXPO_PUBLIC_SUPABASE_URL`, `EXPO_PUBLIC_SUPABASE_ANON_KEY` and `EXPO_PUBLIC_WEBSITE_URL`. Supply only a publishable or legacy anon key. The backend, policy site and iOS build must refer to the same deployment. Do not commit environment files.
+Use Node 22.13 or a newer supported Node release. From `app`, install from the lockfile and use matching public values for `EXPO_PUBLIC_MIRRA_BACKEND_URL`, `EXPO_PUBLIC_SUPABASE_URL`, `EXPO_PUBLIC_SUPABASE_ANON_KEY` and `EXPO_PUBLIC_WEBSITE_URL`. Supply only a publishable or legacy anon key. The backend, policy site and iOS build must refer to the same deployment. Do not commit environment files.
 
 ```sh
 npm ci
 npm run typecheck
+npx expo install --check
+npx expo-doctor
+npm audit --omit=dev
 node --test tests/*.test.mjs
 npm run check:browser
 node ../website/build.mjs

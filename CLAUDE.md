@@ -8,6 +8,8 @@ Never use em dashes in new or revised copy, generated coaching, or user-facing r
 
 ## iPhone store checks
 
+Use Node 22.13 or later and `npm ci` in `app`. Expo SDK 57 relies on scoped versions in `app/package.json`. The install script verifies the exact query-string 7.1.3 source before adapting its import of the ESM decoder. Revisit `app/scripts/query-parser.cjs`, the overrides and `app/tests/dependencyContracts.test.mjs` together when upgrading Expo. Run `node scripts/generate-notices.mjs` after changing the lockfile.
+
 On macOS, the app's npm postinstall applies a source-verified iOS compatibility patch to Expo Audio 57.0.5. Use `app/scripts/ios-audio.cjs` and `app/tests/iosAudio.test.mjs` when reviewing SDK upgrades. Real iPhone captures write directly to an account-specific private file. The setup record `capture.json` alone does not authorize upload. After an interrupted save, the owner can recover a playable file or discard it offline. An ordinary lock keeps the native session going, while a real audio interruption ends it without automatic restart.
 
 Run `npm run check:store` in `app` with the registered `MIRRA_IOS_BUNDLE_IDENTIFIER` and production public configuration. The iOS override leaves Android unchanged. A public App Store lookup cannot establish ownership. Use the same ID during prebuild and archive. The check verifies both Supabase's public signup policy and the API status. The website defaults to prelaunch until store listings are confirmed.
@@ -68,7 +70,7 @@ npx expo run:android       # run on Android emulator
 ### Backend (`backend/`)
 ```bash
 cd backend
-uv sync --locked --extra dev # install the tested dependencies, including pytest
+uv sync --locked --extra dev # install the tested dependencies, including pytest and CPU-only torch on Linux and Windows
 uvicorn app.main:app --reload
 pytest                     # all tests
 pytest tests/test_pipeline.py  # pipeline tests only
@@ -93,7 +95,9 @@ See `backend/app/pipeline/README.md` for request limits, timing caveats, and val
 
 ### Auth & JWT
 
-The backend verifies Supabase JWTs on every request (`app/auth.py`). Uses `python-jose` to verify ES256 signatures against the project's public JWKS (`{SUPABASE_URL}/auth/v1/.well-known/jwks.json`), cached for ten minutes and refreshed on an unknown signing-key ID (at most once per 30 seconds) — no per-request network call and no shared secret. The Supabase project uses asymmetric signing keys; there is no `SUPABASE_JWT_SECRET` setting. `user_id` comes from the token's `sub` claim and is threaded through all DB operations.
+Docker and CI use the same locked CPU dependency set as development. The Silero model uses Torch directly. Keep the PyTorch index scoped to torch in `backend/pyproject.toml`. The runtime user needs write access to the private recording volume, while code and installed packages stay root-owned. Check release dependencies with `uv audit --frozen --no-dev --python-version 3.11 --python-platform linux` in `backend` and `npm audit --omit=dev` in `app`.
+
+The backend verifies Supabase JWTs on authenticated requests in `app/auth.py`. PyJWT verifies ES256, issuer, audience, expiry and subject against the project's public JWKS. Keys are cached for ten minutes. Unknown signing IDs trigger a refresh at most every 30 seconds. The authenticated subject scopes database operations. The app has no shared signing secret. A local service-key format check in the status endpoint does not authorize requests.
 
 New registrations use Supabase email/password with mandatory email confirmation and PKCE. Google OAuth remains available when configured. Existing username sign-in maps the original handle to its internal Supabase identity and preserves the account ID. The old username creation endpoint returns 410. Only standalone operator smoke scripts provision disposable legacy identities. See docs/RELEASE.md for provider settings and link tests.
 

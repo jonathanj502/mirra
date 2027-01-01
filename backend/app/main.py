@@ -11,7 +11,7 @@ from fastapi.concurrency import run_in_threadpool
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse, Response
 import httpx
-from jose import JWTError, jwt
+import jwt
 from supabase import Client
 
 from app.auth import verify_token
@@ -143,8 +143,10 @@ def _service_role_key_configured() -> bool:
     if settings.supabase_service_role_key.startswith("sb_secret_"):
         return True
     try:
-        claims = jwt.get_unverified_claims(settings.supabase_service_role_key)
-    except JWTError:
+        # Format hint for the server's own configured key only. It cannot
+        # authorize a request. User access always goes through verify_token.
+        claims = jwt.decode(settings.supabase_service_role_key, options={"verify_signature": False})
+    except (jwt.PyJWTError, ValueError, TypeError):
         return False
     return claims.get("role") == "service_role"
 

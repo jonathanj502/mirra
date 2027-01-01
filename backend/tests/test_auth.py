@@ -6,7 +6,8 @@ from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric import ec
 from fastapi import Depends, FastAPI
 from fastapi.testclient import TestClient
-from jose import jwk, jwt
+import jwt
+from jwt.algorithms import ECAlgorithm
 
 import app.auth
 from app.auth import verify_token
@@ -39,7 +40,8 @@ PRIVATE_PEM, PUBLIC_PEM = _keypair()
 WRONG_PRIVATE_PEM, _ = _keypair()
 
 # Pre-fill the module-level JWKS cache so no network fetch happens in tests.
-app.auth._jwks = {"keys": [jwk.construct(PUBLIC_PEM, "ES256").to_dict()]}
+PUBLIC_JWK = ECAlgorithm.to_jwk(serialization.load_pem_public_key(PUBLIC_PEM.encode()), as_dict=True)
+app.auth._jwks = {"keys": [PUBLIC_JWK]}
 
 
 ISSUER = f"{settings.supabase_url.rstrip('/')}/auth/v1"
@@ -53,6 +55,29 @@ def test_valid_token():
     r = client.get("/me", headers={"Authorization": f"Bearer {_token({'sub': 'user-123'})}"})
     assert r.status_code == 200
     assert r.json() == {"user_id": "user-123"}
+
+
+def test_signing_key_selection_during_rotation(monkeypatch):
+    previous = ECAlgorithm.to_jwk(serialization.load_pem_private_key(WRONG_PRIVATE_PEM.encode(), None).public_key(),
+                                  as_dict=True)
+    monkeypatch.setattr(app.auth, "_jwks", {"keys": [dict(previous, kid="old"), dict(PUBLIC_JWK, kid="new")]})
+    monkeypatch.setattr(app.auth, "_jwks_fetched_at", time.monotonic())
+    claims = {"sub": "user-123", "aud": "authenticated", "iss": ISSUER, "exp": int(time.time()) + 120}
+
+    def status(kid):
+        token = jwt.encode(claims, PRIVATE_PEM, algorithm="ES256", headers={"kid": kid} if kid else {})
+        return client.get("/me", headers={"Authorization": f"Bearer {token}"}).status_code
+
+    assert status("new") == 200
+    assert status("unknown") == 401
+    assert status(None) == 401
+
+
+def test_unusable_provider_signing_key_returns_unavailable(monkeypatch):
+    monkeypatch.setattr(app.auth, "_jwks", {"keys": [{"kty": "EC", "crv": "P-256"}]})
+    monkeypatch.setattr(app.auth, "_jwks_fetched_at", time.monotonic())
+    r = client.get("/me", headers={"Authorization": f"Bearer {_token({'sub': 'user-123'})}"})
+    assert r.status_code == 503
 
 
 def test_missing_header():

@@ -3,7 +3,7 @@ from unittest.mock import MagicMock, patch
 import httpx
 import pytest
 from fastapi.testclient import TestClient
-from jose import jwt
+import jwt
 
 from app.main import app
 
@@ -16,7 +16,7 @@ SESSION = {
     "user": {"id": "user-1", "user_metadata": {"username": "maya"}},
 }
 
-SERVICE_ROLE_KEY = jwt.encode({"role": "service_role"}, "secret", algorithm="HS256")
+SERVICE_ROLE_KEY = jwt.encode({"role": "service_role"}, "service-role-fixture-key-for-tests-only", algorithm="HS256")
 
 
 def _response(status_code: int, body: dict | None = None) -> MagicMock:

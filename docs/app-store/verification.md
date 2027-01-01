@@ -4,8 +4,8 @@ The reviewed branch is `codex/mirra-preview` against `800dd9f`. It retains the o
 
 | Verification | Result |
 | --- | --- |
-| Mobile Node test suite | 107 passed, including first-run choices, native boundary mocks, network loss at reset, failed retry admission, owner isolation, locked recording, consent withdrawal and stale builds |
-| Python service suite | 242 passed. Five opt-in database checks ran separately. One Starlette test-client deprecation warning. |
+| Mobile Node test suite | 109 passed, including first-run choices, native boundary mocks, network loss at reset, failed retry admission, owner isolation, locked recording, consent withdrawal and stale builds |
+| Python service suite | 244 passed. Five opt-in database checks ran separately. One Starlette test-client deprecation warning. |
 | Isolated PostgreSQL | 5 passed on the real engine. Applied all migrations, policy and long-recording checks. Exercised concurrent billing, rollback, crash replay, cancellation and private search. The Windows runner adapted only the local SQL transport and database fixture. |
 | Website and store checks | 15 passed with local public-service fixtures |
 | iPhone archive inspector | 7 offline tests passed with synthetic simulator and IPA layouts. The Hermes check also matched a real local export with fictional settings and rejected a stale URL prefix. These checks do not attest a signing identity. |
@@ -15,6 +15,14 @@ The reviewed branch is `codex/mirra-preview` against `800dd9f`. It retains the o
 | Release preflight | Correctly blocked the current identifier, missing public app configuration, missing backend, unapproved operator and policy facts, and stale public documents. |
 
 The listing uses 25 characters for the name, 22 for the subtitle, 124 for promotional text and 87 UTF-8 bytes for keywords. Reviewer notes use 2,253 bytes with LF line endings. [Validation run 53161426825](https://github.com/jonathanj502/mirra/actions/runs/53161426825) at `014f467` passed all six jobs. The iOS 26.5 simulator build launched, passed the packaged metadata checks and produced six opaque RGB screenshots of 1320 × 2868. The build log contained repeated native dependency warnings. Visual review led to better transcript excerpt boundaries and removal of repeated speaking-share text. Confirm the exact revision and inspect all product images before submission. Browser references are separate.
+
+## Dependency review
+
+The release client stays on Expo SDK 57. The updated patch set passed Expo Doctor 21/21 and `expo install --check`. Expo Audio stays pinned to 57.0.5. The scoped overrides require a source-checked compatibility adapter for the URI decoder. Tests exercise the actual router parser and SVG styling code. The backend uses PyJWT with ES256, explicit issuer, audience and required claims. Its CPU-only PyTorch installation is pinned in `uv.lock`. Both an isolated installation and the updated project environment passed the service suite.
+
+- `npm audit --omit=dev` reported zero known advisories after the updates. The original report included 35 affected package entries, including tooling used during builds.
+- `uv audit --frozen --no-dev --python-version 3.11 --python-platform linux` reported no known findings in the updated set. The earlier report contained overlapping advisory entries. These results are point-in-time dependency checks. They do not audit hosted services or prove overall security.
+- The refreshed packages were also used to repeat the local email, identity, speech detection and database rehearsals. The identity service retained original account IDs. Removing a user still prevented a later coaching request from reaching the mock provider.
 
 ## Open issue coverage
 
