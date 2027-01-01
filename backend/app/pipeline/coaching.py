@@ -2,6 +2,7 @@ from openai import OpenAI
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from app.config import settings
+from app.pipeline.cancellation import request_options
 from app.coaching_goals import goal_instructions
 from app.models.settings import CoachingGoal
 
@@ -50,9 +51,9 @@ def _parse(client, instructions, content, schema, tokens):
     raise RuntimeError("OpenAI failed to return a valid debrief")
 
 
-def analyze(transcript: str, stats: dict, coaching_goal: CoachingGoal = "general") -> dict:
+def analyze(transcript: str, stats: dict, coaching_goal: CoachingGoal = "general", *, cancelled=None) -> dict:
     instructions = f"{_SYSTEM} {goal_instructions(coaching_goal)}"
-    with OpenAI(api_key=settings.openai_api_key, timeout=60.0, max_retries=2) as client:
+    with OpenAI(api_key=settings.openai_api_key, timeout=60.0, max_retries=2, **request_options(cancelled)) as client:
         context = transcript
         summarized = len(context) > MAX_COACHING_CONTEXT
         while len(context) > MAX_COACHING_CONTEXT:

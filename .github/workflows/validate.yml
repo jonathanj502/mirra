@@ -149,6 +149,18 @@ jobs:
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
+        with:
+          # On pull requests the checked-out merge has the reviewed head as
+          # its second parent. Keep that commit available for the opt-in check.
+          fetch-depth: 2
+      - name: Check for a requested simulator capture
+        id: screens
+        env:
+          SOURCE_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          if git log -1 --format=%B "$SOURCE_SHA" | grep -F '[ios-screens]' >/dev/null; then
+            echo 'requested=true' >> "$GITHUB_OUTPUT"
+          fi
       - uses: actions/setup-node@v4
         with:
           node-version: 22
@@ -176,7 +188,7 @@ jobs:
           xcrun simctl io "$device" screenshot ios-launch.png
           xcrun simctl shutdown "$device"
       - name: Exercise the simulator-only conversation journey
-        if: github.event_name == 'push' && contains(github.event.head_commit.message, '[ios-screens]')
+        if: steps.screens.outputs.requested == 'true'
         timeout-minutes: 12
         working-directory: app
         run: bash tests/iphone/capture.sh ios-screens

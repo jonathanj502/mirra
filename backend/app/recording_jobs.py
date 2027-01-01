@@ -1,12 +1,14 @@
 """Resumable, account-scoped uploads and a single durable local processing queue."""
 import json
 import logging
+import math
 import os
 from pathlib import Path
 import shutil
-from threading import Event, RLock, Thread
+from tempfile import TemporaryFile
+from threading import Condition, Event, RLock, Thread
 import time
-from uuid import NAMESPACE_URL, uuid5
+from uuid import NAMESPACE_URL, UUID, uuid5
 
 from fastapi import HTTPException
 from pydantic import BaseModel, Field
@@ -19,6 +21,7 @@ MAX_RETAINED_PER_ACCOUNT = 6
 UPLOAD_CHUNK_BYTES = 4 * 1024 * 1024
 RETENTION_SECONDS = 24 * 60 * 60
 EMPTY_UPLOAD_RETENTION_SECONDS = 15 * 60
+STORAGE_RESERVE_BYTES = 64 * 1024 * 1024
 SUPPORTED_AUDIO_TYPES = {"audio/aac", "audio/mp4", "audio/mpeg", "audio/ogg", "audio/wav",
                          "audio/x-m4a", "audio/x-wav", "audio/webm"}
 logger = logging.getLogger(__name__)
@@ -39,26 +42,66 @@ def recording_key(user_id: str, recording_id: str) -> str:
     return str(uuid5(NAMESPACE_URL, f"mirra:{user_id}:{recording_id}"))
 
 
+def _is_owner_marker(name):
+    try:
+        return name.startswith("owner-") and name == f"owner-{UUID(name[6:])}"
+    except ValueError:
+        return False
+
+
 class RecordingJobs:
     # ponytail: one process and one persistent volume. Use shared object storage and a DB lease
     # before running multiple workers/replicas; never point multiple processes at this directory.
     def __init__(self, directory):
         self.root = Path(directory)
         self.lock = RLock()
+        self.changed = Condition(self.lock)
         self.stop_event = Event()
         self.thread = None
         self.active = None
+        self.damaged = False
+        self.cleanup_pending = False
+
+    def available(self):
+        # A liveness response alone does not mean audio can be accepted.
+        # Mount durability and backup exclusion require separate verification.
+        return bool(self.thread and self.thread.is_alive() and not self.stop_event.is_set()
+                    and not self.damaged and not self.cleanup_pending
+                    and shutil.disk_usage(self.root).free > STORAGE_RESERVE_BYTES)
 
     def _path(self, key):
         # Keys are generated here, never supplied as a filesystem path by a caller.
-        from uuid import UUID
         return self.root / str(UUID(key))
+
+    def _owner_marker(self, key, user_id):
+        # A zero-byte, job-specific tag lets account deletion find audio even
+        # if the mutable manifest was damaged during a crash. It never grants
+        # permission to read, upload or process anything.
+        tag = uuid5(NAMESPACE_URL, f"mirra:cleanup:{key}:{user_id}")
+        return self._path(key) / f"owner-{tag}"
 
     def _read(self, key, user_id=None):
         try:
-            job = json.loads((self._path(key) / "state.json").read_text(encoding="utf-8"))
+            folder = self._path(key)
+            state = folder / "state.json"
+            if folder.is_symlink() or state.is_symlink() or (folder / "audio").is_symlink():
+                raise ValueError("Unexpected link in recording storage")
+            if (folder / "discard").exists():
+                raise HTTPException(404, "Recording upload not found.")
+            job = json.loads(state.read_text(encoding="utf-8"))
+            # A corrupted manifest must neither redirect work to another
+            # owner's folder nor stop unrelated uploads and deletions.
+            if (job["id"] != key or not isinstance(job["user_id"], str)
+                    or recording_key(job["user_id"], job["recording_id"]) != key
+                    or job["status"] not in ("uploading", "queued", "processing", "failed", "completed", "cancelled")
+                    or not all(math.isfinite(job[field]) for field in ("updated_at", "retry_at"))
+                    or not isinstance(job["attempts"], int) or not isinstance(job["total_bytes"], int)
+                    or job["content_type"] not in SUPPORTED_AUDIO_TYPES):
+                raise ValueError("Inconsistent recording state")
         except FileNotFoundError:
             raise HTTPException(404, "Recording upload not found. Resume from the saved audio on your device.")
+        except (KeyError, TypeError, ValueError, OverflowError, OSError) as exc:
+            raise HTTPException(503, "Recording storage is unavailable. Keep the original on your device.") from exc
         if user_id is not None and job["user_id"] != user_id:
             raise HTTPException(404, "Recording upload not found.")
         return job
@@ -73,23 +116,102 @@ class RecordingJobs:
             os.fsync(target.fileno())
         temporary.replace(folder / "state.json")
 
-    def _all(self):
+    def _all(self, orphans=None, unreadable=None):
         if not self.root.exists():
             return []
-        return [self._read(path.parent.name) for path in self.root.glob("*/state.json")]
+        jobs = []
+        damaged = False
+        for folder in self.root.iterdir():
+            try:
+                key = UUID(folder.name)
+            except ValueError:
+                continue
+            if key.version != 5 or str(key) != folder.name or folder.is_symlink() or not folder.is_dir():
+                continue
+            try:
+                jobs.append(self._read(folder.name))
+            except HTTPException as exc:
+                if unreadable is not None:
+                    unreadable.append(folder)
+                if exc.status_code == 404 and orphans is not None:
+                    orphans.append(folder)
+                elif exc.status_code != 404:
+                    damaged = True
+        if damaged and not self.damaged:
+            logger.error("Unreadable recording state. Inspect the private recording volume.")
+        self.damaged = damaged
+        return jobs
+
+    @staticmethod
+    def _clear_scratch(folder):
+        for directory in folder.glob("analysis-*"):
+            if not directory.is_symlink() and directory.is_dir():
+                shutil.rmtree(directory)
+
+    @classmethod
+    def _erase(cls, folder):
+        # Remove all audio before the manifest. An interrupted recursive delete
+        # must not leave a recording invisible to expiry and cancellation.
+        cls._clear_scratch(folder)
+        (folder / "audio").unlink(missing_ok=True)
+        shutil.rmtree(folder)
 
     def _prune(self):
         jobs = []
-        for job in self._all():
-            folder = self._path(job["id"])
-            audio = folder / "audio"
-            empty_upload = job["status"] == "uploading" and (not audio.exists() or audio.stat().st_size == 0)
-            lifetime = EMPTY_UPLOAD_RETENTION_SECONDS if empty_upload else RETENTION_SECONDS
-            if job["status"] not in ("processing", "queued") and job["id"] != self.active and time.time() - job["updated_at"] > lifetime:
-                shutil.rmtree(folder)
-            else:
-                jobs.append(job)
-        return jobs
+        next_wake = None
+        now = time.time()
+        orphans = []
+        cleanup_pending = False
+        for job in self._all(orphans):
+            due = None
+            if job["status"] == "queued":
+                due = job["retry_at"]
+            elif job["status"] != "processing" and job["id"] != self.active:
+                folder = self._path(job["id"])
+                audio = folder / "audio"
+                empty = job["status"] == "uploading" and (not audio.exists() or audio.stat().st_size == 0)
+                due = job["updated_at"] + (EMPTY_UPLOAD_RETENTION_SECONDS if empty else RETENTION_SECONDS)
+                if job["status"] == "cancelled" or now >= due:
+                    try:
+                        self._erase(folder)
+                        continue
+                    except OSError:
+                        cleanup_pending = True
+                        due = now + 60
+            if due is not None and (next_wake is None or due < next_wake):
+                next_wake = due
+            jobs.append(job)
+        # Earlier versions could lose state.json before removing audio.
+        # Clear temporary analysis scratch, then expire only known spool files
+        # in canonical job directories. Preserve unrecognized files.
+        for folder in orphans:
+            if folder.name == self.active:
+                continue
+            try:
+                if (folder / "discard").is_file():
+                    self._erase(folder)
+                    continue
+                modified = folder.stat().st_mtime
+                self._clear_scratch(folder)
+                parts = list(folder.iterdir())
+                if any((p.name not in ('audio', 'state.tmp') and not _is_owner_marker(p.name))
+                       or p.is_symlink() or not p.is_file() for p in parts):
+                    continue
+                due = max([modified, *(p.stat().st_mtime for p in parts)]) + RETENTION_SECONDS
+                if now >= due:
+                    for part in parts:
+                        part.unlink()
+                    folder.rmdir()
+                    continue
+            except OSError:
+                cleanup_pending = True
+                due = now + 60
+            if next_wake is None or due < next_wake:
+                next_wake = due
+        if cleanup_pending and not self.cleanup_pending:
+            logger.warning("Recording expiry could not finish. Retrying later.")
+        self.cleanup_pending = cleanup_pending
+        return jobs, next_wake
 
     def status(self, user_id, key):
         with self.lock:
@@ -103,7 +225,7 @@ class RecordingJobs:
             raise HTTPException(415, "Unsupported audio type")
         key = recording_key(user_id, payload.recording_id)
         with self.lock:
-            jobs = self._prune()
+            jobs, _ = self._prune()
             pending = [j for j in jobs if j["status"] not in ("completed", "cancelled")]
             owned = [j for j in pending if j["user_id"] == user_id]
             active = sum(j["status"] != "failed" for j in owned)
@@ -127,9 +249,15 @@ class RecordingJobs:
                         raise HTTPException(503, "The recording queue is busy. Your device will retry later.")
                     if legacy:
                         job["legacy_retry_used"] = True
-                    job.update(status="uploading", attempts=0, updated_at=time.time())
+                    # Admission has rechecked quota. A prior 402 must not
+                    # leave the manual retry cooldown on a newly admitted job.
+                    job.update(status="uploading", attempts=0, progress=0, retry_at=0, updated_at=time.time())
+                    job.pop("error_status", None)
+                    job.pop("error", None)
                     self._write(job)
                 return self.status(user_id, key)
+            if folder.exists() or folder.is_symlink():
+                raise HTTPException(503, "Could not verify the saved upload. Keep your original on this device.")
             # A few bad clips must not block every upload. Bound failed and active
             # files together so a single account can never exhaust the global budget.
             if len(owned) >= MAX_RETAINED_PER_ACCOUNT:
@@ -139,6 +267,8 @@ class RecordingJobs:
             job = {**payload.model_dump(exclude={"retry_failed"}), "id": key, "user_id": user_id, "status": "uploading",
                    "progress": 0, "attempts": 0, "updated_at": time.time(), "retry_at": 0}
             self._write(job)
+            self._owner_marker(key, user_id).touch()
+            self.changed.notify()  # Schedule expiry even if no audio arrives.
             return self.status(user_id, key)
 
     def append(self, user_id, key, offset, data):
@@ -157,8 +287,10 @@ class RecordingJobs:
             stored_bytes = sum(audio.stat().st_size for audio in self.root.glob("*/audio"))
             if stored_bytes + len(data) > MAX_STORED_AUDIO_BYTES:
                 raise HTTPException(503, "Recording storage is temporarily full. Your device will resume uploading later.")
-            if shutil.disk_usage(self.root).free < len(data) + 64 * 1024 * 1024:
+            if shutil.disk_usage(self.root).free < len(data) + STORAGE_RESERVE_BYTES:
                 raise HTTPException(507, "Recording storage is temporarily full. Your audio remains on your device.")
+            if size == 0 and not self._owner_marker(key, user_id).exists():
+                self._owner_marker(key, user_id).touch()
             with path.open("ab") as target:
                 try:
                     target.write(data)
@@ -185,6 +317,7 @@ class RecordingJobs:
                 raise HTTPException(job["error_status"], job["error"])
             job.update(status="queued", updated_at=time.time())
             self._write(job)
+            self.changed.notify()
             return job
 
     def cancel(self, user_id, key):
@@ -192,34 +325,58 @@ class RecordingJobs:
             try:
                 job = self._read(key, user_id)
             except HTTPException as exc:
+                folder = self._path(key)
+                if not folder.is_symlink() and self._owner_marker(key, user_id).is_file():
+                    (folder / 'discard').touch()
+                    self.changed.notify()
+                    if self.active != key:
+                        self._erase(folder)
+                    return
                 if exc.status_code == 404:
                     return
                 raise
             job.update(status="cancelled", updated_at=time.time())
             self._write(job)
             if self.active != key:
-                shutil.rmtree(self._path(key))
+                try:
+                    self._erase(self._path(key))
+                finally:
+                    self.changed.notify()
 
     def remove_user(self, user_id):
         with self.lock:
-            for job in self._all():
+            unreadable = []
+            for job in self._all(unreadable=unreadable):
                 if job["user_id"] == user_id:
                     self.cancel(user_id, job["id"])
+            for folder in unreadable:
+                if self._owner_marker(folder.name, user_id).is_file():
+                    self.cancel(user_id, folder.name)
 
     def export(self, user_id):
         with self.lock:
             return [j for j in self._all() if j["user_id"] == user_id and j["status"] != "cancelled"]
 
-    def process_one(self, process):
-        with self.lock:
-            jobs = self._prune()
-            ready = (j for j in jobs if j["status"] == "queued" and j["retry_at"] <= time.time())
-            job = min(ready, key=lambda j: j["updated_at"], default=None)
-            if not job:
-                return False
-            self.active = job["id"]
+    def process_one(self, process, *, wait=False):
+        with self.changed:
+            # Admission and waiting share the lock. An enqueue cannot race
+            # between checking the queue and falling asleep. An empty queue
+            # has no timer, and partial uploads only need their expiry wake.
+            while True:
+                if wait and self.stop_event.is_set():
+                    return False
+                jobs, next_wake = self._prune()
+                now = time.time()
+                ready = (j for j in jobs if j["status"] == "queued" and j["retry_at"] <= now)
+                job = min(ready, key=lambda j: j["updated_at"], default=None)
+                if job:
+                    break
+                if not wait:
+                    return False
+                self.changed.wait(None if next_wake is None else max(0, next_wake - now))
             job.update(status="processing", attempts=job["attempts"] + 1, updated_at=time.time())
             self._write(job)
+            self.active = job["id"]
 
         def progress(value):
             with self.lock:
@@ -242,6 +399,12 @@ class RecordingJobs:
                 current = self._read(job["id"])
                 if current["status"] != "cancelled":
                     code = exc.status_code if isinstance(exc, HTTPException) else 503
+                    if code == 410:
+                        # A confirmed deletion can outlive an interrupted
+                        # cleanup. Persist cancellation before removing files.
+                        current.update(status="cancelled", updated_at=time.time())
+                        self._write(current)
+                        return True
                     retry = code >= 500 and current["attempts"] < 3
                     current.update(status="queued" if retry else "failed", error_status=code,
                                    error=str(exc.detail) if isinstance(exc, HTTPException) else
@@ -252,20 +415,32 @@ class RecordingJobs:
                     logger.warning("Recording processing failed (%s)", type(exc).__name__)
         finally:
             with self.lock:
-                if self._read(job["id"])["status"] == "cancelled":
-                    shutil.rmtree(self._path(job["id"]))
-                self.active = None
+                try:
+                    folder = self._path(job["id"])
+                    if (folder / "discard").exists() or self._read(job["id"])["status"] == "cancelled":
+                        self._erase(folder)
+                finally:
+                    self.active = None
         return True
 
     def start(self, process):
         with self.lock:
             if self.thread and self.thread.is_alive():
+                if self.stop_event.is_set():
+                    raise RuntimeError("The previous recording worker is still stopping.")
                 return
             self.root.mkdir(parents=True, exist_ok=True)
+            # Prove write access as the actual (non-root) runtime user. A
+            # mounted volume can hide the permissions from the container build.
+            with TemporaryFile(dir=self.root) as probe:
+                probe.write(b'1')
+                probe.flush()
+                os.fsync(probe.fileno())
             for job in self._all():
-                for directory in self._path(job["id"]).glob("analysis-*"):
-                    if directory.is_dir():
-                        shutil.rmtree(directory)
+                marker = self._owner_marker(job["id"], job["user_id"])
+                if not marker.exists():
+                    marker.touch()
+                self._clear_scratch(self._path(job["id"]))
                 if job["status"] == "processing":
                     # The process may have died before the exception handler
                     # ran. Do not restart the same crashing decoder forever.
@@ -278,23 +453,22 @@ class RecordingJobs:
                     self._write(job)
                 if job["status"] == "completed":
                     (self._path(job["id"]) / "audio").unlink(missing_ok=True)
-                if job["status"] == "cancelled":
-                    shutil.rmtree(self._path(job["id"]))
             self.stop_event.clear()
+            self.thread = Thread(target=self._work, args=(process,), name="mirra-recordings", daemon=True)
+            self.thread.start()
 
-        def work():
-            while not self.stop_event.is_set():
-                try:
-                    if self.process_one(process):
-                        continue
-                except Exception as exc:
-                    logger.error("Recording worker failed (%s)", type(exc).__name__)
-                self.stop_event.wait(1)
-
-        self.thread = Thread(target=work, name="mirra-recordings", daemon=True)
-        self.thread.start()
+    def _work(self, process):
+        while not self.stop_event.is_set():
+            try:
+                self.process_one(process, wait=True)
+            except Exception as exc:
+                logger.error("Recording worker failed (%s)", type(exc).__name__)
+                self.stop_event.wait(5)
 
     def stop(self):
-        self.stop_event.set()
-        if self.thread:
-            self.thread.join(timeout=2)
+        with self.changed:
+            self.stop_event.set()
+            self.changed.notify_all()
+            previous = self.thread
+        if previous:
+            previous.join(timeout=2)

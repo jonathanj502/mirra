@@ -29,6 +29,7 @@ from app.rate_limit import check_login_limit, check_reflect_limit
 from app.pipeline import coordinator
 from app.pipeline.transcription import TranscriptionInputTooLarge
 from app.recording_jobs import RecordingJobs, RecordingUpload, recording_key, UPLOAD_CHUNK_BYTES, SUPPORTED_AUDIO_TYPES
+from app.pipeline.cancellation import cancel_recording, check_cancelled, track_recording
 from app.usage import complete_recording, get_usage
 from app.user_settings import fetch_user_settings, save_user_settings
 
@@ -106,6 +107,8 @@ def _admission_lock(owner: str):
 @app.get('/ready')
 def ready(db: Client = Depends(get_db)):
     try:
+        if settings.environment == 'production' and not recording_jobs.available():
+            raise ValueError('Recording storage is unavailable')
         if not settings.openai_api_key:
             raise ValueError('Missing AI credential')
         db.table('debrief_deletions').select('debrief_id').limit(0).execute()
@@ -310,10 +313,30 @@ def delete_account(user_id: str = Depends(verify_token), db: Client = Depends(ge
         try:
             db.auth.admin.delete_user(user_id)
         except Exception as exc:
-            if str(getattr(exc, "status", "")) != "404":
+            # A missing project or unavailable endpoint is not evidence that
+            # this user's account was deleted. Only replay a confirmed result.
+            if not _account_not_found(exc):
                 raise
+        cancel_recording(user_id)
         recording_jobs.remove_user(user_id)
     return Response(status_code=204)
+
+
+def _account_not_found(exc: Exception) -> bool:
+    return str(getattr(exc, 'status', '')) == '404' and getattr(exc, 'code', None) == 'user_not_found'
+
+
+def _require_recording_owner(db: Client, user_id: str, *, queued=False):
+    # Signed tokens and durable work can both outlive a deleted user. Do not
+    # process an unverified clip, or purge a queued one on a transport error.
+    try:
+        account = db.auth.admin.get_user_by_id(user_id)
+    except Exception as exc:
+        if _account_not_found(exc):
+            raise HTTPException(410 if queued else 401, 'This account is no longer available.') from exc
+        raise HTTPException(503, 'Could not verify this account. Try again later.') from exc
+    if not account.user or account.user.id != user_id:
+        raise HTTPException(503 if queued else 401, 'Could not verify this account.')
 
 
 @app.get("/settings", response_model=UserSettings)
@@ -366,7 +389,8 @@ def create_session(
         if not _pipeline_slot.acquire(blocking=False):
             raise HTTPException(status_code=503, detail='Mirra is processing another recording. Your saved recording will upload automatically.', headers={'Retry-After': '60'})
         try:
-            return _process_session(audio, started_at, client_duration_seconds, title, user_id, db, debrief_id)
+            with track_recording(user_id, debrief_id) as cancelled:
+                return _process_session(audio, started_at, client_duration_seconds, title, user_id, db, debrief_id, cancelled)
         finally:
             _pipeline_slot.release()
     finally:
@@ -380,7 +404,7 @@ def _session_response(db: Client, user_id: str, row: dict):
     return {"debrief": row, "used_this_month": usage["used_this_month"], "remaining": usage["remaining"]}
 
 
-def _process_session(audio, started_at, client_duration_seconds, title, user_id, db, debrief_id):
+def _process_session(audio, started_at, client_duration_seconds, title, user_id, db, debrief_id, cancelled):
     if debrief_id:
         deleted = db.table('debrief_deletions').select('debrief_id').eq('user_id', user_id).eq('debrief_id', debrief_id).maybe_single().execute()
         if deleted and isinstance(deleted.data, dict) and deleted.data.get('debrief_id') == debrief_id:
@@ -401,9 +425,11 @@ def _process_session(audio, started_at, client_duration_seconds, title, user_id,
 
     if get_usage(db, user_id)['remaining'] <= 0:
         raise HTTPException(402, 'Monthly debrief limit reached')
+    _require_recording_owner(db, user_id)
     user_settings = fetch_user_settings(db, user_id)
     try:
-        result = coordinator.run(audio.file, content_type=content_type, coaching_goal=user_settings.coaching_goal)
+        result = coordinator.run(audio.file, content_type=content_type, coaching_goal=user_settings.coaching_goal,
+                                 cancelled=cancelled)
     except (TranscriptionInputTooLarge, coordinator.AudioDurationTooLong) as exc:
         raise HTTPException(413, str(exc)) from exc
     except ValueError as exc:
@@ -419,6 +445,7 @@ def _process_session(audio, started_at, client_duration_seconds, title, user_id,
                    **result["stats"].get("metadata", {}),
                    **{k: v for k, v in metadata.items() if v is not None},
                }}}
+    check_cancelled(cancelled)
     row = complete_recording(db, user_id, debrief_id, payload)
     return _session_response(db, user_id, row)
 
@@ -456,6 +483,7 @@ def delete_debrief(
     # Scope the mutation itself: service-role access bypasses database RLS.
     with _admission_lock(user_id):
         db.rpc('delete_debrief_permanently', {'owner_id': user_id, 'target_id': str(debrief_id)}).execute()
+        cancel_recording(user_id, str(debrief_id))
         recording_jobs.cancel(user_id, str(debrief_id))
     return Response(status_code=204)
 
@@ -478,15 +506,7 @@ def start_recording_upload(payload: RecordingUpload, user_id: str = Depends(veri
             return completed
         if get_usage(db, user_id)['remaining'] <= 0:
             raise HTTPException(402, 'Monthly debrief limit reached')
-        # A signed JWT can outlive account deletion. Do not recreate server audio for it.
-        try:
-            account = db.auth.admin.get_user_by_id(user_id)
-        except Exception as exc:
-            if str(getattr(exc, 'status', '')) == '404':
-                raise HTTPException(401, 'This account is no longer available.') from exc
-            raise
-        if not account.user or account.user.id != user_id:
-            raise HTTPException(401, 'This account is no longer available.')
+        _require_recording_owner(db, user_id)
         return recording_jobs.create(user_id, payload)
 
 
@@ -520,6 +540,7 @@ def discard_recording(recording_id: str, user_id: str = Depends(verify_token), d
     key = recording_key(user_id, recording_id)
     with _admission_lock(user_id):
         db.rpc('delete_debrief_permanently', {'owner_id': user_id, 'target_id': key}).execute()
+        cancel_recording(user_id, key)
         recording_jobs.cancel(user_id, key)
     return Response(status_code=204)
 
@@ -527,15 +548,17 @@ def discard_recording(recording_id: str, user_id: str = Depends(verify_token), d
 def _run_recording_job(job, path, progress):
     db = get_db()
     user_id, key = job['user_id'], job['id']
-    with _pipeline_slot:
+    with _pipeline_slot, track_recording(user_id, key) as cancelled:
         if _recording_result(db, user_id, key):
             return
+        _require_recording_owner(db, user_id, queued=True)
         if get_usage(db, user_id)['remaining'] <= 0:
             raise HTTPException(402, 'Monthly debrief limit reached')
         # Auth tokens can expire while a job runs. Work is bound to its authenticated upload owner.
         user_settings = fetch_user_settings(db, user_id)
         try:
-            result = coordinator.run(path, content_type=job['content_type'], coaching_goal=user_settings.coaching_goal, progress=progress)
+            result = coordinator.run(path, content_type=job['content_type'], coaching_goal=user_settings.coaching_goal,
+                                     progress=progress, cancelled=cancelled)
         except (TranscriptionInputTooLarge, coordinator.AudioDurationTooLong) as exc:
             raise HTTPException(413, str(exc)) from exc
         except ValueError as exc:
@@ -547,6 +570,7 @@ def _run_recording_job(job, path, progress):
         payload = {**result, 'session_id': str(uuid4()),
                    'transcript': result['transcript'] if save_transcripts else None,
                    'stats': {**result['stats'], 'metadata': {**result['stats'].get('metadata', {}), **metadata}}}
+        check_cancelled(cancelled)
         complete_recording(db, user_id, key, payload)
 
 

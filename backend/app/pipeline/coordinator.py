@@ -8,6 +8,7 @@ import tempfile
 import numpy as np
 
 from app.pipeline.coaching import analyze
+from app.pipeline.cancellation import check_cancelled
 from app.models.settings import CoachingGoal
 from app.pipeline.prosody import compute_stats
 from app.pipeline.speaker import audio_segments, select_user_speaker
@@ -67,11 +68,14 @@ def _decode_audio(source, content_type: str | None = None):
             audio._mmap.close()
 
 
-def run(source, content_type: str | None = None, coaching_goal: CoachingGoal = "general", progress=None) -> dict:
+def run(source, content_type: str | None = None, coaching_goal: CoachingGoal = "general", progress=None,
+        cancelled=None) -> dict:
     def report(value):
+        check_cancelled(cancelled)
         if progress:
             progress(value)
 
+    guard = {'cancelled': cancelled} if cancelled is not None else {}
     report(0)
     with _decode_audio(source, content_type) as (audio, sr):
         report(0)
@@ -92,7 +96,7 @@ def run(source, content_type: str | None = None, coaching_goal: CoachingGoal = "
                     end = start + int(pauses[-1] * sr)
                     chunk = chunk[:end - start]
             report(round(90 * start / len(audio)))
-            local_turns = transcribe(chunk, sr, known_speakers=dict(references)) if speech else []
+            local_turns = transcribe(chunk, sr, known_speakers=dict(references), **guard) if speech else []
             # Only reference-matched labels are shared across requests. Anonymous "A" in a later
             # request is not evidence that this is the same person as an earlier "A".
             mapping = {turn.speaker: turn.speaker if turn.speaker in references else
@@ -135,7 +139,7 @@ def run(source, content_type: str | None = None, coaching_goal: CoachingGoal = "
             },
         }, "acoustic_pitch_sampling": "up to 64 five-second excerpts per speaker group"}
         report(95)
-        coaching = analyze(transcript, stats, coaching_goal=coaching_goal) if turns else {
+        coaching = analyze(transcript, stats, coaching_goal=coaching_goal, **guard) if turns else {
             "observation": "No speech was detected in this recording.",
             "pattern_to_reduce": "There is not enough speech to identify a conversational pattern.",
             "thing_to_try_next": "Try another recording with the microphone closer to the conversation.",

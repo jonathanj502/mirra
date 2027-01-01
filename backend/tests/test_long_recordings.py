@@ -2,6 +2,7 @@ import base64
 import asyncio
 from contextlib import contextmanager
 import io
+from queue import Queue
 from threading import Event
 from unittest.mock import MagicMock
 import wave
@@ -21,6 +22,99 @@ from app.pipeline import coaching, coordinator, transcription
 from app.pipeline.transcription import TranscribedTurn
 from app.pipeline.vad import Segment
 from app.recording_jobs import RecordingJobs, RecordingUpload, UPLOAD_CHUNK_BYTES, RETENTION_SECONDS
+
+
+def test_idle_worker_sleeps_until_upload_expiry_enqueue_or_shutdown(tmp_path, monkeypatch):
+    jobs = RecordingJobs(tmp_path)
+    waits = Queue()
+    original_wait = jobs.changed.wait
+
+    def observe_wait(timeout=None):
+        waits.put(timeout)
+        return original_wait(timeout)
+
+    monkeypatch.setattr(jobs.changed, 'wait', observe_wait)
+    processed = []
+    jobs.start(lambda job, path, _: processed.append((job['id'], path.read_bytes())))
+    try:
+        assert waits.get(timeout=5) is None  # No polling when empty.
+        key = jobs.create('owner', RecordingUpload(recording_id='one', total_bytes=3, content_type='audio/mp4'))['id']
+        assert 840 < waits.get(timeout=5) <= recording_jobs.EMPTY_UPLOAD_RETENTION_SECONDS
+        jobs.append('owner', key, 0, b'abc')
+        jobs.enqueue('owner', key)
+        assert RETENTION_SECONDS - 60 < waits.get(timeout=5) <= RETENTION_SECONDS
+        assert processed == [(key, b'abc')]
+    finally:
+        jobs.stop()
+    assert not jobs.thread.is_alive()
+
+
+def test_worker_wakes_for_backoff_and_prunes_abandoned_uploads_without_new_traffic(tmp_path, monkeypatch):
+    jobs = RecordingJobs(tmp_path)
+    now = 10_000
+    clock = MagicMock()
+    clock.time.side_effect = lambda: now
+    monkeypatch.setattr(recording_jobs, 'time', clock)
+    active = jobs.create('owner', RecordingUpload(recording_id='retry', total_bytes=3, content_type='audio/mp4'))['id']
+    empty = jobs.create('owner', RecordingUpload(recording_id='empty', total_bytes=3, content_type='audio/mp4'))['id']
+    jobs.append('owner', active, 0, b'abc')
+    jobs.enqueue('owner', active)
+    assert jobs.process_one(MagicMock(side_effect=ConnectionError()))
+    waits = []
+
+    def time_jump(timeout):
+        nonlocal now
+        waits.append(timeout)
+        if len(waits) == 3:
+            jobs.stop_event.set()
+        else:
+            now += timeout
+
+    monkeypatch.setattr(jobs.changed, 'wait', time_jump)
+    assert jobs.process_one(lambda *_: None, wait=True)
+    assert not jobs.process_one(lambda *_: None, wait=True)
+    assert waits == [60, recording_jobs.EMPTY_UPLOAD_RETENTION_SECONDS - 60,
+                     RETENTION_SECONDS - (recording_jobs.EMPTY_UPLOAD_RETENTION_SECONDS - 60)]
+    assert not jobs._path(empty).exists()
+    assert jobs.status('owner', active)['status'] == 'completed'
+
+
+def test_reopened_allowance_does_not_inherit_a_failed_jobs_cooldown(tmp_path):
+    jobs = RecordingJobs(tmp_path)
+    payload = RecordingUpload(recording_id='month-end', total_bytes=3, content_type='audio/mp4')
+    key = jobs.create('owner', payload)['id']
+    jobs.append('owner', key, 0, b'abc')
+    jobs.enqueue('owner', key)
+    assert jobs.process_one(MagicMock(side_effect=HTTPException(402, 'Monthly limit')))
+    admitted = jobs.create('owner', payload)
+    assert admitted['uploaded_bytes'] == 3 and 'error_status' not in admitted
+    jobs.enqueue('owner', key)
+    assert jobs.process_one(lambda *_: None)
+    assert jobs.status('owner', key)['status'] == 'completed'
+
+
+@pytest.mark.parametrize('confirmed', [True, False])
+def test_restored_upload_rechecks_deleted_owner_and_preserves_audio_on_outage(tmp_path, monkeypatch, confirmed):
+    from supabase_auth.errors import AuthApiError
+    jobs = RecordingJobs(tmp_path)
+    key = jobs.create('owner', RecordingUpload(recording_id='pending', total_bytes=3, content_type='audio/mp4'))['id']
+    jobs.append('owner', key, 0, b'abc')
+    jobs.enqueue('owner', key)
+    db = MagicMock()
+    db.auth.admin.get_user_by_id.side_effect = AuthApiError('missing', 404, 'user_not_found' if confirmed else None)
+    monkeypatch.setattr(main, 'get_db', lambda: db)
+    monkeypatch.setattr(main, '_recording_result', lambda *_: None)
+    process = MagicMock()
+    monkeypatch.setattr(coordinator, 'run', process)
+    restored = RecordingJobs(tmp_path)
+    assert restored.process_one(main._run_recording_job)
+    process.assert_not_called()
+    db.auth.admin.get_user_by_id.assert_called_once_with('owner')
+    if confirmed:
+        assert not restored._path(key).exists()
+    else:
+        assert (restored._path(key) / 'audio').read_bytes() == b'abc'
+        assert restored.status('owner', key)['status'] == 'queued'
 
 
 @pytest.mark.parametrize('blocked_method', ['status', 'append'])
@@ -391,7 +485,9 @@ def test_async_transcription_too_large_is_terminal_and_does_not_retry(tmp_path, 
     job = jobs.create('owner', RecordingUpload(recording_id='large', total_bytes=3, content_type='audio/mp4'))
     jobs.append('owner', job['id'], 0, b'123')
     jobs.enqueue('owner', job['id'])
-    monkeypatch.setattr(main, 'get_db', MagicMock())
+    db = MagicMock()
+    db.auth.admin.get_user_by_id.return_value.user.id = 'owner'
+    monkeypatch.setattr(main, 'get_db', lambda: db)
     monkeypatch.setattr(main, '_recording_result', lambda *_: None)
     monkeypatch.setattr(main, 'get_usage', lambda *_: {'remaining': 1})
     monkeypatch.setattr(main, 'fetch_user_settings', MagicMock())

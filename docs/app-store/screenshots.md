@@ -2,7 +2,7 @@
 
 ## Native simulator test
 
-The iOS validation job can also take native screenshots. On a branch that already runs the push workflow, include `[ios-screens]` in the commit message to opt in. The job first builds and launches the normal app. It then runs `bash tests/iphone/capture.sh ios-screens` from `app` on a Mac with Xcode, the iOS Simulator runtime and CocoaPods. The script expects the ordinary simulator build in `ios/build/Build/Products/Release-iphonesimulator/Mirra.app` and a new output directory.
+The iOS validation job can also take native screenshots. Include `[ios-screens]` in the head commit message to opt in on an existing push or pull request run. The job first builds and launches the normal app. It then runs `bash tests/iphone/capture.sh ios-screens` from `app` on a Mac with Xcode, the iOS Simulator runtime and CocoaPods. The script expects the ordinary simulator build in `ios/build/Build/Products/Release-iphonesimulator/Mirra.app` and a new output directory.
 
 The resulting `ios-build-log` artifact contains the regular signed-out launch screen and a separate set of five 1320 × 2868 images in `ios-screens`. Check the run and its commit before selecting images. Never upload a failure or launch screenshot as a product screen.
 

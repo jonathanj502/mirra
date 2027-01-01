@@ -26,6 +26,21 @@ def test_account_deletion_uses_authenticated_owner_and_keeps_errors_visible():
     assert client.delete('/account').status_code == 500
 
 
+def test_only_a_confirmed_missing_account_can_replay_deletion():
+    from supabase_auth.errors import AuthApiError
+    db = MagicMock()
+    app.dependency_overrides[get_db] = lambda: db
+    app.dependency_overrides[verify_token] = lambda: 'owner'
+    client = TestClient(app)
+    with patch('app.main.recording_jobs.remove_user') as remove:
+        db.auth.admin.delete_user.side_effect = AuthApiError('unavailable', 404, None)
+        assert client.delete('/account').status_code == 500
+        remove.assert_not_called()
+        db.auth.admin.delete_user.side_effect = AuthApiError('missing', 404, 'user_not_found')
+        assert client.delete('/account').status_code == 204
+        remove.assert_called_once_with('owner')
+
+
 def test_reflect_rejects_system_messages_and_oversized_context():
     app.dependency_overrides[get_db] = lambda: MagicMock()
     app.dependency_overrides[verify_token] = lambda: 'owner'

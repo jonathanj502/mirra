@@ -52,6 +52,7 @@ def _fake_wav(sample_rate: int = 16000, stereo: bool = False) -> bytes:
 
 def _db_for_sessions(under_cap: bool = True) -> MagicMock:
     db = MagicMock()
+    db.auth.admin.get_user_by_id.side_effect = lambda owner: MagicMock(user=MagicMock(id=owner))
     usage_result = MagicMock()
     usage_result.data = None if under_cap else {"count": 5}
     db.table.return_value.select.return_value.eq.return_value.eq.return_value.maybe_single.return_value.execute.return_value.data = None
@@ -327,6 +328,33 @@ def session_io(monkeypatch):
     monkeypatch.setattr(main.coordinator, "run", MagicMock(return_value=dict(SAMPLE_DEBRIEF)))
     monkeypatch.setattr(main, "get_usage", MagicMock(return_value={"used_this_month": 1, "remaining": 4}))
     return TestClient(app), db
+
+
+def test_revoked_owner_cannot_process_a_legacy_upload(session_io):
+    from supabase_auth.errors import AuthApiError
+    client, db = session_io
+    db.auth.admin.get_user_by_id.side_effect = AuthApiError('missing', 404, 'user_not_found')
+    response = client.post('/sessions', files={'audio': ('clip.wav', b'audio', 'audio/wav')})
+    assert response.status_code == 401
+    main.coordinator.run.assert_not_called()
+    db.rpc.assert_not_called()
+
+
+def test_legacy_discard_during_processing_beats_an_inflight_provider_error(session_io):
+    from openai import OpenAIError
+    client, db = session_io
+
+    def process(_, **kwargs):
+        with patch.object(main, 'recording_jobs'):
+            assert client.delete('/recordings/clip').status_code == 204
+        assert kwargs['cancelled'].is_set()
+        raise OpenAIError('connection interrupted')
+
+    main.coordinator.run.side_effect = process
+    response = client.post('/sessions', data={'recording_id': 'clip'}, files={'audio': ('a.wav', b'abc', 'audio/wav')})
+    assert response.status_code == 410
+    assert [call.args[0] for call in db.rpc.call_args_list] == ['delete_debrief_permanently']
+    assert not main._processing_sessions
 
 
 @pytest.mark.parametrize("failure", ["settings", "pipeline", "result", "commit"])

@@ -1,6 +1,6 @@
 # Mirra 1.0.0 · iPhone release package
 
-**Status on December 27, 2026 — submission blocked.** This package is local preparation. No archive, upload, TestFlight build, listing or production change has been made.
+**Status on January 1, 2027 · submission blocked.** Release checks and simulator evidence are separate from a signed archive. No TestFlight build or App Store submission has been made.
 
 | File | Purpose |
 | --- | --- |
@@ -11,6 +11,15 @@
 | [screenshots.md](screenshots.md) | Five fictional browser compositions and instructions for replacing them with native iPhone screenshots |
 | [device-checks.md](device-checks.md) | Release verification and iPhone energy measurements |
 | [capture-iphone.sh](capture-iphone.sh) | Interactive native screenshot capture on macOS |
+| [render-review.yaml](render-review.yaml) | Proposed paid API infrastructure for planning only. No credentials. Review the disk constraint below before provisioning. |
+
+## Hosting review
+
+The proposed environment has one Docker web instance and a private 32 GB volume. It uses the container entry point in `backend/Dockerfile` and leaves automatic deployment off. The Virginia region and 4 GB memory plan are review candidates. Confirm the region against the actual account, deployment permissions, processor locations, budget and service requirements. A Blueprint approval provisions paid resources. Keep auto-sync off and inspect the exact commit and change list.
+
+**Hold production traffic.** The default [Render disk behavior](https://render.com/docs/disks#disk-snapshots) takes a snapshot every 24 hours and retains it for seven days. The current queue requires that temporary audio and decoded scratch files stay out of backups. Deployment requires confirmed exclusion or a different storage arrangement meeting that requirement. Encrypting a snapshot does not exclude it. A successful schema check does not resolve this issue.
+
+Use `/health` as the process check. Keep release verification separate with `/ready`, which also detects a missing or unhealthy worker, low space and damaged job metadata in production. The API probes the recording directory as its runtime user on startup. Verify that a fictional partial upload survives a real service restart, can be resumed and deleted, and does not appear in backups. Test deletion with a damaged upload separately. Confirm provider access, logging, expiry and deletion before approving policy text.
 
 ## Resolve before submission
 
