@@ -13,7 +13,7 @@ if (local || process.env.EAS_BUILD_PROFILE === 'production') {
   const config = JSON.parse(readFileSync(new URL('../../website/release.json', import.meta.url), 'utf8'));
   const problems = [...validators.productionErrors(process.env, config), ...await releaseProblems(config)];
   const { ios } = JSON.parse(readFileSync(new URL('../app.json', import.meta.url), 'utf8')).expo;
-  if (local || process.env.EAS_BUILD_PLATFORM !== 'android') {
+  if (process.env.EAS_BUILD_PLATFORM !== 'android') {
     try { validators.iosIdentifier(process.env, ios?.bundleIdentifier); }
     catch (error) { problems.push(error.message); }
   }

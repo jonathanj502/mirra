@@ -1,5 +1,6 @@
 import logging
 import traceback
+from hashlib import sha256
 from contextlib import asynccontextmanager
 from datetime import date, datetime, timezone
 from threading import Lock, BoundedSemaphore
@@ -119,7 +120,13 @@ def ready(db: Client = Depends(get_db)):
                                         'since_at': boundary, 'before_at': boundary, 'before_id': zero}).execute()
     except Exception:
         return JSONResponse(status_code=503, content={'status': 'not_ready'})
-    return {'status': 'ready'}
+    # Compare releases without echoing the configured URL or any credentials.
+    # This is a consistency check, not a replacement for token verification.
+    return {
+        'status': 'ready',
+        'auth_project': sha256(settings.supabase_url.rstrip('/').encode()).hexdigest(),
+        'monthly_debrief_limit': settings.free_tier_cap,
+    }
 
 
 def _service_role_key_configured() -> bool:

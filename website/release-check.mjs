@@ -1,4 +1,5 @@
 import { readFileSync } from 'node:fs';
+import { createHash } from 'node:crypto';
 import { pathToFileURL } from 'node:url';
 import validators from '../app/scripts/production-config.cjs';
 
@@ -14,6 +15,10 @@ export async function releaseProblems(config, get = fetch, published = false) {
   if (!authConfigured) {
     problems.push('Public authentication configuration is missing or invalid');
   }
+  if (config.iphoneAvailable && !config.appStoreUrl) problems.push('iPhone availability requires a verified listing');
+  if (config.androidAvailable && !config.playStoreUrl) problems.push('Android availability requires a verified listing');
+  if (config.appStoreUrl && (!/^https:\/\/apps\.apple\.com\/(?:[^/?#]+\/)+id\d+(?:[/?#]|$)/.test(config.appStoreUrl) ||
+    /\/id6755451137(?:[/?#]|$)/.test(config.appStoreUrl))) problems.push('The App Store URL is invalid or belongs to a different app');
   async function check(base, resource, verify, headers) {
     try {
       const response = await get(base.replace(/\/+$/, '') + '/' + resource, {
@@ -35,7 +40,16 @@ export async function releaseProblems(config, get = fetch, published = false) {
   }
   if (!validators.publicEndpoint(config.backendUrl)) problems.push('backendUrl requires a public HTTPS service');
   else {
-    tasks.push(check(config.backendUrl, 'ready', async r => (await r.json()).status === 'ready'));
+    tasks.push(check(config.backendUrl, 'ready', async r => {
+      const ready = await r.json();
+      if (ready.status !== 'ready') return false;
+      if (authConfigured) {
+        const project = createHash('sha256').update(config.supabaseUrl.replace(/\/+$/, '')).digest('hex');
+        if (ready.auth_project !== project) problems.push('The API must confirm it uses the same Supabase project as the app');
+      }
+      if (ready.monthly_debrief_limit !== 5) problems.push('The API must confirm the five monthly debriefs in the listing and terms');
+      return true;
+    }));
     tasks.push(check(config.backendUrl, 'auth/status', async r => {
       const auth = await r.json();
       return auth.email_signup_ready === true && auth.email_enabled === true && auth.username_password_ready === true;
@@ -60,7 +74,7 @@ export async function releaseProblems(config, get = fetch, published = false) {
     }
   }
   await Promise.all(tasks);
-  if (published && !/^https:\/\/apps\.apple\.com\/.+id\d+/.test(config.appStoreUrl)) problems.push('A verified App Store listing URL is required after approval');
+  if (published && !config.appStoreUrl) problems.push('A verified App Store listing URL is required after approval');
   return problems.sort();
 }
 

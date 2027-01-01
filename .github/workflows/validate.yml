@@ -174,6 +174,12 @@ jobs:
           xcrun simctl launch "$device" "$(node -p "require('./app.json').expo.ios.bundleIdentifier")"
           sleep 20
           xcrun simctl io "$device" screenshot ios-launch.png
+          xcrun simctl shutdown "$device"
+      - name: Exercise the simulator-only conversation journey
+        if: github.event_name == 'push' && contains(github.event.head_commit.message, '[ios-screens]')
+        timeout-minutes: 12
+        working-directory: app
+        run: bash tests/iphone/capture.sh ios-screens
       - uses: actions/upload-artifact@v4
         if: always()
         with:
@@ -181,4 +187,5 @@ jobs:
           path: |
             app/ios/build.log
             app/ios-launch.png
+            app/ios-screens/*.png
           retention-days: 7

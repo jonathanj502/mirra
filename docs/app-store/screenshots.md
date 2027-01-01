@@ -1,5 +1,15 @@
 # iPhone screenshots
 
+## Native simulator test
+
+The iOS validation job can also take native screenshots. On a branch that already runs the push workflow, include `[ios-screens]` in the commit message to opt in. The job first builds and launches the normal app. It then runs `bash tests/iphone/capture.sh ios-screens` from `app` on a Mac with Xcode, the iOS Simulator runtime and CocoaPods. The script expects the ordinary simulator build in `ios/build/Build/Products/Release-iphonesimulator/Mirra.app` and a new output directory.
+
+The resulting `ios-build-log` artifact contains the regular signed-out launch screen and a separate set of five 1320 × 2868 images in `ios-screens`. Check the run and its commit before selecting images. Never upload a failure or launch screenshot as a product screen.
+
+Only the temporary simulator copy uses the isolated test entry and fictional API responses. XCTest navigates the actual app after first-run setup, relaunches, searches for “team” and opens the matching conversation. No customer account, device, recording, paid model request or signing identity is used. Review all five images at native size against the final shipping UI. Use the manual procedure below if the release differs. Store archives must use the normal Expo Router entry. The Xcode bundle check rejects the fixture marker.
+
+## Browser references and manual verification
+
 The five images in **Browser previews** are 1320 × 2868 PNGs rendered from the app’s web build in an isolated 440 × 956 viewport at 3×. They use fictional conversations, no device chrome, no active microphone and no connected accounts. They are art direction and composition references only. They are not native iOS captures. Replace them before submission. Apple accepts this portrait size for its largest iPhone set. [Screenshot specifications](https://developer.apple.com/help/app-store-connect/reference/app-information/screenshot-specifications/)
 
 Use a dedicated iPhone 16 Pro Max simulator in portrait, a Release build of the same revision with real services available to the review account and only fictional sample conversations. A simulator build cannot be submitted as the App Store archive. On a Mac, boot and select that specific simulator and sign in and complete the welcome screen before capturing.

@@ -1,4 +1,5 @@
 import { test } from 'node:test';
+import { createHash } from 'node:crypto';
 import assert from 'node:assert/strict';
 import { releaseProblems } from './release-check.mjs';
 
@@ -14,7 +15,8 @@ function service(overrides = {}) {
     assert.equal(options.redirect, 'error');
     const page = url.replace(/^https:\/\/[^/]+\//, '');
     const value = overrides[page] ?? {
-      'release.json': site, ready: { status: 'ready' },
+      'release.json': site, ready: { status: 'ready', monthly_debrief_limit: 5,
+        auth_project: createHash('sha256').update(site.supabaseUrl).digest('hex') },
       'auth/v1/settings': { external: { email: true }, disable_signup: false, mailer_autoconfirm: false },
       'auth/status': { email_signup_ready: true, email_enabled: true, username_password_ready: true },
       'support.html': 'Here when you need a hand mailto:support@mirra.app',
@@ -74,4 +76,24 @@ test('unapproved operator, contact, legal or retention details block a store rel
     assert.ok(result.length > 0, key);
   }
   assert.equal((await releaseProblems(site, service(), true)).length, 1);
+});
+
+test('production requires the same client/API project and public plan, even when both services are up', async () => {
+  const mismatch = await releaseProblems(site, service({ ready: {
+    status: 'ready', monthly_debrief_limit: 3, auth_project: createHash('sha256').update('https://old.supabase.co').digest('hex'),
+  } }));
+  assert.ok(mismatch.some(s => s.includes('same Supabase project')));
+  assert.ok(mismatch.some(s => s.includes('five monthly debriefs')));
+  const slash = { ...site, supabaseUrl: site.supabaseUrl + '/' };
+  assert.deepEqual(await releaseProblems(slash, service({ 'release.json': slash })), []);
+});
+
+test('unpublished platforms and the unrelated Apple listing cannot be advertised as available', async () => {
+  for (const change of [{ iphoneAvailable: true }, { androidAvailable: true },
+    { appStoreUrl: 'https://apps.apple.com/us/app/mirra-support/id6755451137?uo=4' }]) {
+    const config = { ...site, ...change };
+    const problems = await releaseProblems(config, service({ 'release.json': config }));
+    assert.equal(problems.length, 1);
+    assert.match(problems[0], /availability|different app/);
+  }
 });

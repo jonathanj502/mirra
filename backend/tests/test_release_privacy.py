@@ -107,4 +107,17 @@ def test_readiness_rejects_missing_search_rpc_without_reading_user_history(monke
     assert params['before_at'] == params['since_at']
     assert params['before_id'] == params['owner_id'] == '00000000-0000-0000-0000-000000000000'
     db.rpc.side_effect = None
-    assert main.ready(db) == {'status': 'ready'}
+    assert main.ready(db)['status'] == 'ready'
+
+
+def test_readiness_matches_client_project_and_terms_without_exposing_secrets(monkeypatch):
+    from hashlib import sha256
+    import app.main as main
+    monkeypatch.setattr(main.settings, 'supabase_url', 'https://project.supabase.co/')
+    monkeypatch.setattr(main.settings, 'free_tier_cap', 7)
+    monkeypatch.setattr(main.settings, 'openai_api_key', 'fixture')
+    assert main.ready(MagicMock()) == {
+        'status': 'ready',
+        'auth_project': sha256(b'https://project.supabase.co').hexdigest(),
+        'monthly_debrief_limit': 7,
+    }

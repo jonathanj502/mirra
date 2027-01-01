@@ -49,6 +49,9 @@ function productionErrors(env, site) {
   return problems;
 }
 function verifyBundle(bytes, env) {
+  if (bytes.includes(Buffer.from('mirra-simulator-fixture-only'))) {
+    throw new Error('Simulator fixtures were bundled. Rebuild using the regular Expo Router entry.');
+  }
   for (const name of ['EXPO_PUBLIC_MIRRA_BACKEND_URL', 'EXPO_PUBLIC_SUPABASE_URL', 'EXPO_PUBLIC_WEBSITE_URL', 'EXPO_PUBLIC_SUPABASE_ANON_KEY']) {
     if (!env[name] || !bytes.includes(Buffer.from(env[name]))) {
       throw new Error('Missing or stale ' + name + ' in the iOS bundle. Clear the bundler cache and rebuild.');
