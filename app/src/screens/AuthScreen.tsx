@@ -57,7 +57,7 @@ export function AuthScreen() {
   const [message, setMessage] = useState('');
   const [status, setStatus] = useState<AuthStatus | null>(null);
   const [checking, setChecking] = useState(true);
-  const statusRequest = useRef<AbortController | null>(null);
+  const statusRequest = useRef<{ controller: AbortController; timeout: ReturnType<typeof setTimeout> } | null>(null);
   const lock = useRef(false);
   const passwordField = useRef<TextInput>(null);
   const signIn = mode === 'sign-in';
@@ -70,13 +70,27 @@ export function AuthScreen() {
   const ready = isSupabaseConfigured && (!signUp || (!checking && status?.emailSignupReady)) &&
     (reset || validName) && (!wantsPassword || password.length >= (signIn ? 6 : 8));
 
+  function cancelStatus() {
+    const current = statusRequest.current;
+    if (!current) return;
+    statusRequest.current = null;
+    clearTimeout(current.timeout);
+    current.controller.abort();
+  }
+
   function refreshStatus() {
     if (!isSupabaseConfigured || statusRequest.current) return;
-    const request = new AbortController();
+    const controller = new AbortController();
+    const timeout = setTimeout(() => {
+      if (statusRequest.current?.controller !== controller) return;
+      cancelStatus();
+      setStatus(null);
+      setChecking(false);
+    }, 12_000);
+    const request = { controller, timeout };
     statusRequest.current = request;
     setChecking(true);
-    const timeout = setTimeout(() => request.abort(), 12_000);
-    void fetchAuthStatus(request.signal).catch(() => null).then(result => {
+    void fetchAuthStatus(controller.signal).catch(() => null).then(result => {
       clearTimeout(timeout);
       if (statusRequest.current !== request) return;
       statusRequest.current = null;
@@ -85,11 +99,10 @@ export function AuthScreen() {
     });
   }
   useEffect(() => {
-    refreshStatus();
-    return () => {
-      statusRequest.current?.abort();
-      statusRequest.current = null;
-    };
+    // The iPhone release offers email and legacy credentials only. No
+    // provider discovery is needed until someone chooses Sign up.
+    if (!iosRelease && !reset) refreshStatus();
+    return cancelStatus;
   }, []);
 
   function change(next: Mode) {
@@ -99,6 +112,7 @@ export function AuthScreen() {
     setMessage('');
     setPassword('');
     if (!email && next !== 'sign-in') setIdentifier('');
+    if (iosRelease && next !== 'sign-up') cancelStatus();
     if (next === 'sign-up' && !status?.emailSignupReady) refreshStatus();
   }
 

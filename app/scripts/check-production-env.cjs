@@ -6,6 +6,9 @@ require('@expo/env').load(process.cwd());
 
 const errors = productionErrors(process.env);
 if (errors.length) throw new Error(errors.join('\n'));
+if (process.platform === 'darwin' && process.env.PLATFORM_NAME?.startsWith('iphone')) {
+  require('./ios-audio.cjs').prepareIOSAudio(undefined, true);
+}
 if (process.env.PLATFORM_NAME === 'iphoneos' && process.env.ACTION === 'install') {
   const expected = iosIdentifier(process.env, require('../app.json').expo.ios?.bundleIdentifier);
   if (process.env.PRODUCT_BUNDLE_IDENTIFIER !== expected) {

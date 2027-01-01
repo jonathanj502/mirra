@@ -19,11 +19,21 @@ Apple’s definition considers third-party access beyond the immediate request. 
 
 ## Retention and deletion
 
-- On iPhone, stopped audio stays on the device until processing succeeds, the user discards it or this device completes account deletion. Sign-out preserves pending work for its owner. Original files chosen in Files remain the user’s responsibility. Verify the generated backup exclusion and iOS file protection on a device. Device removal, storage loss and force-quit during capture can still lose audio.
+- On iPhone, stopped audio stays on the device until processing succeeds, the user discards it or this device completes account deletion. The compiled iPhone app writes directly into an owner-specific folder marked for backup exclusion. Uncertain recordings after a media reset or restart stay local until their owner chooses recovery and the app can read the file. Empty entries can be discarded offline. Sign-out preserves pending work for its owner. Original files chosen in Files remain the user’s responsibility. Verify the generated backup exclusion and iOS file protection on a device. Device removal, storage loss and force-quit during capture can still lose audio.
 - The server prunes empty abandoned uploads after 15 minutes and incomplete or failed files after 24 hours without progress while the worker is operating. Queued and processing jobs are exempt while active. Audio is removed after completion or cancellation. Completed job metadata may remain until pruning. Each upload has a separate deletion tag derived from the owner and recording IDs so an unreadable manifest need not block account cleanup. This tag is removed with the job. Verify volume isolation and backup exclusions. There is no guaranteed 24-hour upper bound for a stalled queued job.
 - Supabase stores saved debriefs and optional transcripts. Transcript saving defaults on. Disabling it affects future work and leaves prior records intact. Individual deletion retains an ID marker to prevent late recreation. Account deletion removes the auth account and cascades associated data. Other devices with pending local files need their own cleanup. Do not promise immediate deletion from provider backups.
 - OpenAI receives audio for transcription and relevant text, metrics and coaching context for debriefs or Reflect. Text calls set `store=False`. Reflect uses transcript excerpts only when enabled. Mirra has no separate persistent chat archive. OpenAI lists different abuse-monitoring retention for audio transcription and text responses. Confirm actual project controls, exceptions and contractual terms before approving any retention period. [OpenAI data controls](https://developers.openai.com/api/docs/guides/your-data)
 - Mirra remembers the welcome choice for each account on this device. Withdrawal in You → Voice & privacy pauses recording and future processing requests from that device. Account deletion clears the local choice. It cannot recall material already sent. Verify permission from all speakers and the full user flow for recording, import, retry and Reflect. [Apple privacy and third-party AI requirements](https://developer.apple.com/app-store/review/guidelines/#privacy)
+
+## Processor settings to confirm
+
+These are published provider defaults and limits. Verify the actual projects and any external log destinations before making public commitments.
+
+| Provider | Relevant settings |
+| --- | --- |
+| [OpenAI data controls](https://developers.openai.com/api/docs/guides/your-data/) | The current endpoint table lists no default application-state or abuse-monitoring retention for audio transcriptions. Text responses can have up to 30 days of abuse-monitoring retention. Verify project settings and any exceptional handling. |
+| [Supabase logs](https://supabase.com/docs/guides/telemetry/logs) and [daily backups](https://supabase.com/docs/guides/platform/backups) | Published log access windows are 1, 7, 28 or 90 days by plan. Daily database backup access is 7, 14 or up to 30 days for Pro, Team or Enterprise. Identify the actual tier and any point-in-time recovery or external destinations. |
+| [Render logging](https://render.com/docs/logging#retention-period) and [disk snapshots](https://render.com/docs/disks#disk-snapshots) | Published log access windows are 7, 14 or 30 days by workspace plan. Disk snapshots last seven days by default. The proposed deployment cannot be approved for private recordings until its temporary audio is excluded from backups. |
 
 ## Archive review
 

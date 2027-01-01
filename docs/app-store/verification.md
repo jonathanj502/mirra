@@ -4,10 +4,11 @@ The reviewed branch is `codex/mirra-preview` against `800dd9f`. It retains the o
 
 | Verification | Result |
 | --- | --- |
-| Mobile Node test suite | 89 passed, including first-run choices, native boundary mocks, network loss at reset, failed retry admission, owner isolation, locked recording, consent withdrawal and stale builds |
+| Mobile Node test suite | 95 passed, including first-run choices, native boundary mocks, network loss at reset, failed retry admission, owner isolation, locked recording, consent withdrawal and stale builds |
 | Python service suite | 230 passed. Five opt-in database checks ran separately. One Starlette test-client deprecation warning. |
 | Isolated PostgreSQL | 5 passed on the real engine. Applied all migrations, policy and long-recording checks. Exercised concurrent billing, rollback, crash replay, cancellation and private search. The Windows runner adapted only the local SQL transport and database fixture. |
 | Website and store checks | 10 passed with local public-service fixtures |
+| iPhone archive inspector | 6 offline tests passed with synthetic simulator and IPA layouts. The Hermes check also matched a real local export with fictional settings and rejected a stale URL prefix. These checks do not attest a signing identity. |
 | TypeScript and browser flow | Passed. Verified signup, reset, one-time setup, repeat launches, full storage, withdrawal and re-enabling, cross-tab recording, offline retry, debrief, transcript, discard, private search, matching passage and weekly coaching using an isolated browser and synthetic microphone. |
 | All-platform release-path exports | iOS, Android and web exported using synthetic public build values. The Hermes iOS artifact contained all four expected settings without the old cached key or injected preview data. Type and asset checks do not establish a signed native build. |
 | Native configuration | Exercised Expo’s installed template and iOS configuration plugins in a disposable project on Windows. Verified iOS 16.4, iPhone family, microphone disclosure, audio background mode, backup exclusion, Xcode pre/post bundle checks, privacy file, splash and 1024 × 1024 opaque icon. Standard Windows Expo prebuild omits iOS. CocoaPods, Xcode archive validation and hardware tests remain outstanding. |
@@ -16,6 +17,8 @@ The reviewed branch is `codex/mirra-preview` against `800dd9f`. It retains the o
 The listing uses 25 characters for the name, 22 for the subtitle, 124 for promotional text and 87 UTF-8 bytes for keywords. Reviewer notes use 2,253 bytes with LF line endings. All five browser references measure 1320 × 2868. Use the native capture workflow before submission.
 
 ## Recording and delivery follow-up
+
+- On iPhone, real audio interruptions finalize the current file. Idle media resets must not prepare a recorder. Recovery tests use temporary files to verify that interrupted drafts are owner-only, never uploaded on sight and recoverable without a second full-file copy. The test suite also checks that an empty draft can be discarded offline. Repeat these scenarios with the signed device app.
 
 - Two local idle measurements with 48 incomplete test uploads showed zero metadata reads after startup over 3.35 seconds each. The previous worker made 144 reads over the same window. The worker sleeps until work, retry, expiry or shutdown. This measures backend file access only.
 - Tests cover startup without write access, corrupted metadata, expiry after interrupted removal, account-scoped deletion, worker shutdown, quota rollover and cancellation before SDK retries or follow-up summaries. A request already sent may still finish.

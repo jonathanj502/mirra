@@ -80,9 +80,18 @@ function queueHarness(upload, initialRows, privacy = {}) {
       session: { user: { id: controls.account }, access_token: controls.token },
     } }) } } },
     '@/privacy/aiConsent': { hasAIConsent: async () => true, ...privacy }, '@/api/http': http,
+    '@/utils/audioDuration': { getAudioDuration: async () => {
+      controls.probes = (controls.probes ?? 0) + 1;
+      return controls.probe ? controls.probe() : 12;
+    } },
     '@/storage/pendingRecordings': {
       listPendingRecordings: async owner => { controls.scans++; return rows.filter(row => row.userId === owner); },
-      async savePendingRecording(row) { rows.push(row); return row; },
+      async savePendingRecording(row) {
+        const saved = { ...row, needsRecovery: false };
+        rows = rows.filter(item => item.id !== row.id);
+        rows.push(saved);
+        return saved;
+      },
       readPendingAudio: async row => row.audio, releasePendingAudio() {}, markRecording: async () => { if (controls.diskFull) throw Error('Storage full'); },
       async removePendingRecording(row) { rows = rows.filter(item => item.id !== row.id); },
     },
@@ -404,6 +413,69 @@ test('401 refresh retry and an account switch abort preserve the original accoun
 });
 
 
+test('cold-start drafts stay private and idle until the owner chooses recovery, including after an account switch', async () => {
+  const draft = { id: 'interruption', userId: 'owner', needsRecovery: true, seconds: 0, audio: { uri: 'file:///recording.m4a' } };
+  let resolveProbe;
+  const uploads = [];
+  const queue = queueHarness(async (_, __, metadata) => {
+    uploads.push(metadata);
+    return { debrief: { id: 'ready' } };
+  }, [draft]);
+  const { controls, render } = queue;
+  try {
+    render();
+    await until(() => render().pendingRecordings.length === 1);
+    const scans = controls.scans;
+    controls.foreground('background');
+    controls.foreground('active');
+    controls.tick();
+    assert.equal(controls.scans, scans);
+    assert.equal(controls.probes, undefined);
+    assert.equal(controls.network, null);
+    assert.equal(controls.timers.size, 0);
+    assert.equal(uploads.length, 0);
+    controls.probe = () => new Promise(resolve => { resolveProbe = resolve; });
+    const old = render();
+    const recovery = old.recoverRecording(draft);
+    await old.recoverRecording(draft);
+    assert.equal(controls.probes, 1);
+    controls.account = 'other';
+    render();
+    resolveProbe(12);
+    await recovery;
+    await old.discard(draft);
+    assert.equal(render().pendingRecordings.length, 0);
+    assert.equal(queue.rows()[0].needsRecovery, true);
+    controls.account = 'owner';
+    render();
+    await until(() => render().pendingRecordings.length === 1);
+    controls.probe = async () => { throw new Error('no playable audio'); };
+    await render().recoverRecording(draft);
+    assert.match(render().pendingRecordings[0].error, /still here/);
+    assert.equal(uploads.length, 0);
+    controls.probe = null;
+    await render().recoverRecording(draft);
+    await until(() => queue.rows().length === 0);
+    assert.equal(uploads.length, 1);
+    assert.equal(uploads[0].recordingId, draft.id);
+    assert.equal(uploads[0].clientDurationSeconds, 12);
+  } finally { queue.unmount(); }
+});
+
+test('an unrecovered draft can be discarded offline without contacting the server', async () => {
+  const draft = { id: 'local', userId: 'owner', needsRecovery: true, audio: { uri: 'file:///local' } };
+  const queue = queueHarness(() => assert.fail('No upload'), [draft]);
+  try {
+    queue.controls.discardOffline = true;
+    queue.render();
+    await until(() => queue.render().pendingRecordings.length === 1);
+    await queue.render().discard(draft);
+    assert.equal(queue.rows().length, 0);
+    assert.equal(queue.controls.timers.size, 0);
+    assert.equal(queue.controls.probes, undefined);
+  } finally { queue.unmount(); }
+});
+
 test('native save failures preserve source bytes; restart recovers a temporary manifest and legacy filenames', async () => {
   const root = await fs.mkdtemp(join(tmpdir(), 'mirra-storage-reliability-'));
   const cache = join(root, 'cache');
@@ -417,13 +489,73 @@ test('native save failures preserve source bytes; restart recovers a temporary m
     async writeAsStringAsync(path, text) { if (failAt === 'write') throw new Error('Storage full'); await fs.writeFile(path, text); },
     async moveAsync({ from, to }) { if (failAt === 'move') throw new Error('Storage full'); await fs.rename(from, to); },
     readAsStringAsync: path => fs.readFile(path, 'utf8'), readDirectoryAsync: path => fs.readdir(path),
-    async getInfoAsync(path) { return { exists: await fs.stat(path).then(() => true, () => false) }; },
+    async getInfoAsync(path) {
+      return fs.stat(path).then(s => ({ exists: true, size: s.size, isDirectory: s.isDirectory() }), () => ({ exists: false }));
+    },
     deleteAsync: path => fs.rm(path, { recursive: true, force: true }),
   };
   const storage = () => load('storage/pendingRecordings.ts', { 'expo-file-system/legacy': disk });
   const clip = id => ({ id, userId: 'owner', startedAt: '2026-09-18T00:00:00Z', seconds: 4,
     audio: { uri: source, name: '../recording.json', type: 'audio/mp4' } });
   try {
+    const userId = '00000000-0000-4000-8000-000000000001';
+    const owner = storage();
+    const direct = { ...clip('direct'), userId };
+    await assert.rejects(owner.reserveIPhoneCapture({ ...direct, id: '../other' }), /identity/);
+    failAt = 'write';
+    await assert.rejects(owner.reserveIPhoneCapture(direct), /Storage full/);
+    failAt = undefined;
+    const first = owner.reserveIPhoneCapture(direct);
+    await assert.rejects(owner.reserveIPhoneCapture(direct), /already in use/);
+    const reservation = await first;
+    await fs.writeFile(reservation.uri, 'interrupted audio');
+    assert.deepEqual(await owner.listPendingRecordings(userId), [], 'A live capture is never uploaded');
+    await assert.rejects(owner.reserveIPhoneCapture(direct), /already in use/);
+    const restartedOwner = storage();
+    const [interrupted] = await restartedOwner.listPendingRecordings(userId);
+    assert.equal(interrupted.needsRecovery, true);
+    assert.equal(interrupted.audio.uri, reservation.uri);
+    assert.deepEqual(await restartedOwner.listPendingRecordings('other'), []);
+    await assert.rejects(restartedOwner.readPendingAudio(interrupted), /Recover/);
+    failAt = 'write';
+    await assert.rejects(restartedOwner.savePendingRecording(interrupted), /Storage full/);
+    assert.equal(await fs.readFile(reservation.uri, 'utf8'), 'interrupted audio');
+    failAt = 'copy';
+    const recoveredDirect = await restartedOwner.savePendingRecording({ ...interrupted, seconds: 8 });
+    assert.equal(recoveredDirect.audio.uri, reservation.uri, 'No second copy of a long native recording');
+    assert.equal(recoveredDirect.needsRecovery, undefined);
+    await assert.rejects(restartedOwner.savePendingRecording(interrupted), /no longer awaiting/);
+    await assert.rejects(restartedOwner.removePendingRecording(interrupted), /already recovered/);
+    assert.equal((await storage().listPendingRecordings(userId))[0].seconds, 8);
+    const next = { ...direct, id: 'next' };
+    const final = await restartedOwner.reserveIPhoneCapture(next);
+    await fs.writeFile(final.uri, 'finished audio');
+    await restartedOwner.savePendingRecording({ ...next, audio: { ...next.audio, uri: final.uri } });
+    assert.equal((await storage().listPendingRecordings(userId)).length, 2);
+    const unused = await restartedOwner.reserveIPhoneCapture({ ...direct, id: 'unused' });
+    await unused.abandon(false);
+    assert.equal((await storage().listPendingRecordings(userId)).length, 2);
+    const reset = { ...direct, id: 'reset' };
+    const resetFile = await restartedOwner.reserveIPhoneCapture(reset);
+    await fs.writeFile(resetFile.uri, 'unverified bytes');
+    const unverified = await restartedOwner.savePendingRecording({ ...reset, needsRecovery: true });
+    assert.equal(unverified.needsRecovery, true);
+    await assert.rejects(fs.access(join(resetFile.uri, '..', 'recording.json')));
+    await restartedOwner.reserveIPhoneCapture({ ...direct, id: 'empty' });
+    const drafts = await storage().listPendingRecordings(userId);
+    assert.equal(drafts.find(row => row.id === 'reset').needsRecovery, true);
+    assert.equal(drafts.find(row => row.id === 'empty').missingAudio, true);
+    const late = { ...direct, id: 'late' };
+    const delayed = await restartedOwner.reserveIPhoneCapture(late);
+    await fs.writeFile(delayed.uri, 'late finish');
+    await delayed.abandon(true);
+    const lateSaved = await restartedOwner.savePendingRecording({ ...late, audio: { ...late.audio, uri: delayed.uri } });
+    assert.equal(lateSaved.audio.uri, delayed.uri);
+    assert.equal(await fs.readFile(delayed.uri, 'utf8'), 'late finish');
+    await restartedOwner.clearPendingRecordings(userId);
+    await assert.rejects(fs.access(reservation.uri));
+    await assert.rejects(fs.access(final.uri));
+    failAt = undefined;
     await fs.writeFile(source, 'original audio');
     for (failAt of ['copy', 'write', 'move']) {
       await assert.rejects(storage().savePendingRecording(clip(failAt)), /Storage full/);
@@ -510,6 +642,92 @@ test('a restored deletion takes priority without AI consent, even if the origina
   } finally { state.unmount(); }
 });
 
+test('compiled iOS reserves before capture, saves a lost finish on foreground and never adopts a different file', async () => {
+  for (const scenario of ['locked-finish', 'lost-finish', 'reset', 'wrong-folder', 'withdrawn', 'failed-start']) {
+    const state = hooks();
+    const owner = '00000000-0000-4000-8000-000000000001';
+    const uri = 'file:///Documents/pending-recordings/' + owner + '/clip/recording.m4a';
+    const saved = [];
+    const calls = [];
+    let finish, running = false, prepared = false;
+    const appState = { currentState: 'active', addEventListener(_, listener) {
+      this.change = value => { this.currentState = value; listener(value); };
+      return { remove() {} };
+    } };
+    const recorder = {
+      id: 'capture', mirraCaptureVersion: 1, uri: '',
+      async prepareToRecordAsync(options) {
+        assert.equal(options.ios.mirraCapture, owner + '/clip');
+        assert.equal(options.directory, 'document');
+        calls.push('prepare');
+        this.uri = scenario === 'wrong-folder' ? 'file:///cache/other.m4a' : uri;
+        prepared = true;
+      },
+      record(options) {
+        assert.equal(options.forDuration, 86400);
+        calls.push('record');
+        if (scenario === 'failed-start') throw new Error('The microphone did not start.');
+        running = true;
+      },
+      async stop() { running = false; prepared = false; calls.push('stop'); },
+      get isRecording() { return running; },
+      getStatus() {
+        if (!running && scenario === 'reset') throw new Error('Native media service reset');
+        return { canRecord: prepared, isRecording: running, durationMillis: running ? 1500 : 0 };
+      },
+    };
+    const { RecordingProvider } = load('hooks/useRecordAudio.ts', {
+      react: state.react, 'react-native': { Platform: { OS: 'ios' }, AppState: appState },
+      '@/auth/AuthContext': { useAuth: () => ({ user: { id: owner } }) }, '@/api/http': http,
+      '@/privacy/aiConsent': { hasAIConsent: async () => !prepared || scenario !== 'withdrawn' },
+      '@/storage/pendingRecordings': { recordingId: () => 'clip', reserveIPhoneCapture: async clip => {
+        assert.equal(clip.userId, owner);
+        calls.push('reserve');
+        return { uri, async abandon(attempted) { assert.equal(attempted, false); calls.push('abandon'); } };
+      } },
+      '@/utils/audioDuration': { getAudioDuration: async () => 10 },
+      './usePendingRecordings': { usePendingRecordings: () => ({ enqueue: async clip => saved.push(clip) }) },
+      'expo-audio': {
+        AudioModule: { requestRecordingPermissionsAsync: async () => ({ granted: true }) },
+        setAudioModeAsync: async () => {}, setIsAudioActiveAsync: async () => {},
+        RecordingPresets: { HIGH_QUALITY: { ios: {} } },
+        useAudioRecorder: (_, callback) => { finish ??= callback; return recorder; },
+      },
+    }, { setInterval: () => 1, clearInterval() {} });
+    const render = () => state.render(() => RecordingProvider({ children: null })).props.value;
+    try {
+      await render().startRecording();
+      if (scenario === 'failed-start') {
+        assert.deepEqual(calls, ['reserve', 'prepare', 'record', 'stop', 'abandon']);
+        assert.equal(saved.length, 0);
+        assert.equal(render().isRecording, false);
+        continue;
+      }
+      if (scenario === 'wrong-folder' || scenario === 'withdrawn') {
+        assert.deepEqual(calls, ['reserve', 'prepare', 'stop', 'abandon']);
+        assert.equal(saved.length, 0);
+        assert.equal(render().isRecording, false);
+        continue;
+      }
+      assert.deepEqual(calls, ['reserve', 'prepare', 'record']);
+      assert.equal(render().isRecording, true);
+      appState.change('background');
+      running = false;
+      prepared = false;
+      const event = { isFinished: true, hasError: true, url: uri, mediaServicesDidReset: scenario === 'reset' };
+      if (scenario !== 'lost-finish') finish(event);
+      appState.change('active');
+      finish(event);
+      await until(() => saved.length === 1 && !render().isSavingRecording);
+      assert.equal(saved[0].audio.uri, uri);
+      assert.equal(saved[0].userId, owner);
+      assert.equal(saved[0].seconds, scenario === 'locked-finish' ? 10 : 0);
+      assert.equal(!!saved[0].needsRecovery, scenario !== 'locked-finish');
+      assert.equal(render().isRecording, false);
+    } finally { state.unmount(); }
+  }
+});
+
 test('the iPhone recorder only samples while visible and saves native finishes while locked', async () => {
   const state = hooks();
   const appState = {
@@ -591,6 +809,25 @@ test('the iPhone recorder only samples while visible and saves native finishes w
     assert.equal(saved[0].seconds, 7300);
     assert.equal(render().isRecording, false);
     assert.equal(intervals.size, 0);
+    await render().startRecording();
+    assert.equal(recording, false, 'A delayed start cannot activate the microphone while locked');
+    assert.deepEqual(audioSession, [false]);
+    appState.currentState = 'active'; // The previous capture has removed its observer.
+    seconds = 0;
+    await render().startRecording();
+    assert.equal(render().isRecording, true);
+    recording = false; // A call can land before the first duration sample.
+    advance(0);
+    assert.equal(render().isRecordingPaused, true);
+    assert.equal(intervals.size, 0);
+    const pausedReads = reads;
+    advance(60);
+    assert.equal(reads, pausedReads);
+    assert.equal(recording, false);
+    await render().stopRecording();
+    assert.equal(render().isRecording, false);
+    assert.equal(saved.length, 2);
+    assert.deepEqual(audioSession, [false, false]);
   } finally { state.unmount(); }
 });
 

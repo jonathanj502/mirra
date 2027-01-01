@@ -43,6 +43,7 @@ jobs:
         working-directory: app
       - run: npm run typecheck && node --test tests/*.test.mjs
         working-directory: app
+      - run: python3 app/tests/test_iphone_artifact.py
       - run: node website/build.mjs && node --test website/*.test.mjs
       - run: npx expo export --platform all --output-dir dist
         working-directory: app
@@ -192,6 +193,9 @@ jobs:
         timeout-minutes: 12
         working-directory: app
         run: bash tests/iphone/capture.sh ios-screens
+      - name: Inspect packaged permissions, privacy and iOS platform
+        working-directory: app
+        run: python3 scripts/check_iphone.py --simulator ios/build/Build/Products/Release-iphonesimulator/Mirra.app
       - uses: actions/upload-artifact@v4
         if: always()
         with:

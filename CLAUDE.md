@@ -8,6 +8,8 @@ Never use em dashes in new or revised copy, generated coaching, or user-facing r
 
 ## iPhone store checks
 
+On macOS, the app's npm postinstall applies a source-verified iOS compatibility patch to Expo Audio 57.0.5. Use `app/scripts/ios-audio.cjs` and `app/tests/iosAudio.test.mjs` when reviewing SDK upgrades. Real iPhone captures write directly to an account-specific private file. The setup record `capture.json` alone does not authorize upload. After an interrupted save, the owner can recover a playable file or discard it offline. An ordinary lock keeps the native session going, while a real audio interruption ends it without automatic restart.
+
 Run `npm run check:store` in `app` with the registered `MIRRA_IOS_BUNDLE_IDENTIFIER` and production public configuration. The iOS override leaves Android unchanged. A public App Store lookup cannot establish ownership. Use the same ID during prebuild and archive. The check verifies both Supabase's public signup policy and the API status. The website defaults to prelaunch until store listings are confirmed.
 
 ## Current release checkpoint (2026-09-18)

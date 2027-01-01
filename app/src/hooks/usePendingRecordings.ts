@@ -28,6 +28,10 @@ export function usePendingRecordings() {
   const saving = useRef(new Map<Promise<PendingRecording>, string>());
   const abortUpload = useRef<AbortController | null>(null);
   const userId = user?.id;
+  const currentOwner = useRef(userId);
+  currentOwner.current = userId;
+  const recovering = useRef<string | null>(null);
+  const [recoveringId, setRecoveringId] = useState<string | null>(null);
   const [pending, setPending] = useState<(PendingRecording & { error?: string })[]>([]);
   const [uploadingId, setUploadingId] = useState<string | null>(null);
   const [uploadMessage, setUploadMessage] = useState('Uploading and analyzing…');
@@ -163,7 +167,7 @@ export function usePendingRecordings() {
         deletionPending = rows.some(row => row.discardRequested);
         if (!deletionPending) deleteDelay = 30_000;
         outstanding = new Set(rows.filter(row => row.discardRequested ||
-          (!row.rejected && !blocked.current.has(row.id) && failures.current.get(row.id)?.retryAt !== Infinity)).map(row => row.id));
+          (!row.needsRecovery && !row.rejected && !blocked.current.has(row.id) && failures.current.get(row.id)?.retryAt !== Infinity)).map(row => row.id));
         setPending(rows.map(row => ({ ...row, error: failures.current.get(row.id)?.message ??
           (row.rejected ? 'This file could not be analyzed. Discard it or import a different recording.' : undefined) })));
         setError(unreadable ? 'One recording could not be read. It is still on this device. Other recordings can upload.' : null);
@@ -189,7 +193,7 @@ export function usePendingRecordings() {
             continue;
           }
           const isBlocked = () => blocked.current.has(row.id);
-          if (row.discardRequested || row.rejected || isBlocked()) continue;
+          if (row.discardRequested || row.needsRecovery || row.rejected || isBlocked()) continue;
           let audio: PendingRecording['audio'] | undefined;
           let stage = 'auth';
           busyId.current = row.id;
@@ -390,7 +394,8 @@ export function usePendingRecordings() {
   }
 
   async function discard(recording: PendingRecording) {
-    if (recording.userId !== userId || discarding.current.has(recording.id)) return;
+    if (currentOwner.current !== userId || recording.userId !== userId ||
+        discarding.current.has(recording.id) || recovering.current === recording.id) return;
     discarding.current.add(recording.id);
     blocked.current.add(recording.id);
     userRetries.current.delete(recording.id);
@@ -398,6 +403,13 @@ export function usePendingRecordings() {
     setError(null);
     let marked = recording.discardRequested;
     try {
+      if (recording.needsRecovery && !marked) {
+        // An interrupted draft has never been submitted. Deleting it works
+        // offline and must not create a remote deletion or a retry timer.
+        await removePendingRecording(recording);
+        setPending(items => items.filter(item => item.id !== recording.id || item.userId !== recording.userId));
+        return;
+      }
       if (!marked) {
         await markRecording(recording, 'discard');
         marked = true;
@@ -412,6 +424,11 @@ export function usePendingRecordings() {
       setPending(items => items.filter(item => item.id !== recording.id));
       wake.current();
     } catch (err) {
+      if (recording.needsRecovery && !marked) {
+        blocked.current.delete(recording.id);
+        setError('Could not remove this local recording. Try discarding it again.');
+        return;
+      }
       if (marked) retryDeletion.current();
       else {
         // Keep the clip paused until an explicit choice. Never send it merely
@@ -427,9 +444,30 @@ export function usePendingRecordings() {
     }
   }
 
+  async function recoverRecording(recording: PendingRecording) {
+    if (!userId || currentOwner.current !== userId || recording.userId !== userId || !recording.needsRecovery || recording.missingAudio ||
+        recovering.current || discarding.current.has(recording.id) || blocked.current.has(recording.id)) return;
+    recovering.current = recording.id;
+    setRecoveringId(recording.id);
+    try {
+      // No probing or uploading a crash remnant until its owner taps Recover.
+      const { getAudioDuration } = require('@/utils/audioDuration') as typeof import('@/utils/audioDuration');
+      const seconds = await getAudioDuration(recording.audio.uri, 5000);
+      if (currentOwner.current !== userId || closingOwners.current.has(userId)) return;
+      await enqueue({ id: recording.id, userId, startedAt: recording.startedAt,
+        audio: recording.audio, seconds, needsRecovery: true });
+    } catch {
+      if (currentOwner.current === userId) setPending(rows => rows.map(row => row.id === recording.id
+        ? { ...row, error: 'Couldn’t recover this file. It’s still here. Try again or discard it.' } : row));
+    } finally {
+      recovering.current = null;
+      setRecoveringId(null);
+    }
+  }
+
   function retryUpload(id: string) {
     if (!userId || discarding.current.has(id) || !pending.some(row =>
-      row.id === id && row.userId === userId && !row.rejected && !row.discardRequested)) return;
+      row.id === id && row.userId === userId && !row.needsRecovery && !row.rejected && !row.discardRequested)) return;
     if (failures.current.get(id)?.retryAt === Infinity) userRetries.current.add(id);
     blocked.current.delete(id);
     quotaResets.current.delete(userId);
@@ -449,7 +487,7 @@ export function usePendingRecordings() {
   }
 
   return {
-    needsAIConsent, resumeUploads, retryUpload,
+    needsAIConsent, resumeUploads, retryUpload, recoverRecording, recoveringId,
     pauseUploads: async () => {
       pauseRequested.current = true;
       abortUpload.current?.abort();

@@ -130,8 +130,8 @@ export function HomeScreen() {
   const { importAudio, importing, error: importError } = useImportAudio();
   const { isRecording, isRecordingPaused, needsMicrophoneSettings, needsNotificationSettings, recordingNotice, isSavingRecording, isStartingRecording, hasUnsavedRecording,
     pendingRecordings, uploadingId, uploadMessage, latestDebrief, queueError, needsAIConsent, resumeUploads, retryUpload, discard,
-    toggleRecording, error: recordingError } = useRecordAudio();
-  const busy = importing || isRecording || isSavingRecording || isStartingRecording || hasUnsavedRecording;
+    recoverRecording, recoveringId, toggleRecording, error: recordingError } = useRecordAudio();
+  const busy = importing || isRecording || isSavingRecording || isStartingRecording || hasUnsavedRecording || !!recoveringId;
   const alertMessage = isRecordingPaused ? 'Microphone interrupted. Stop to save your recording.'
     : recordingError || recordingNotice || importError || queueError;
   useEffect(() => {
@@ -153,6 +153,7 @@ export function HomeScreen() {
   const name = typeof username === 'string' && username.trim() ? username.trim() : 'there';
   const heroHint = isSavingRecording
     ? 'Saving on this device…'
+    : recoveringId ? 'Checking saved audio…'
     : isRecordingPaused ? 'Microphone interrupted · tap to stop and save'
     : isRecording
       ? <>{focused && <RecordingTime />} · tap to stop</>
@@ -174,7 +175,8 @@ export function HomeScreen() {
   }
 
   function confirmDiscard(recording: PendingRecording) {
-    const message = 'This cancels processing and deletes the uploaded copy and the recording saved on this device. Discard it?';
+    const message = recording.needsRecovery ? 'This permanently removes the interrupted recording from this device. Discard it?'
+      : 'This cancels processing and deletes the uploaded copy and the recording saved on this device. Discard it?';
     if (Platform.OS === 'web') {
       if (window.confirm(message)) void discard(recording);
     } else {
@@ -206,7 +208,7 @@ export function HomeScreen() {
       {/* Record hero */}
       <View style={styles.hero}>
         <RecordButton size={172} recording={isRecording} unsaved={hasUnsavedRecording} loading={isSavingRecording || isStartingRecording}
-          disabled={importing} onPress={handleRecord} />
+          disabled={importing || !!recoveringId} onPress={handleRecord} />
         <Body style={[styles.heroHint, isRecording && !isRecordingPaused && styles.recordingHint]}>{heroHint}</Body>
         {recordingHint ? <Body style={styles.detailHint}>{recordingHint}</Body> : null}
         <Body style={styles.detailHint}>Up to 24 hours per conversation · 2 GiB per file.</Body>
@@ -226,9 +228,10 @@ export function HomeScreen() {
           <View style={styles.pending}>
             <Body style={styles.pendingHint} accessibilityLiveRegion="polite">
               {pendingRecordings.some(row => row.discardRequested) ? 'Recordings awaiting upload or deletion.' :
+                pendingRecordings.some(row => row.needsRecovery) ? 'Review interrupted recordings on this device.' :
                 `${pendingRecordings.length} ${pendingRecordings.length === 1 ? 'recording' : 'recordings'} saved on this device.`}
               {'\n'}{needsAIConsent ? 'AI analysis is paused until you allow sharing with OpenAI.'
-                : pendingRecordings.every(r => r.rejected || r.discardRequested) ? '' : 'Keep Mirra open to upload when connected.'}
+                : pendingRecordings.every(r => r.needsRecovery || r.rejected || r.discardRequested) ? '' : 'Keep Mirra open to upload when connected.'}
             </Body>
             {needsAIConsent ? (
               <Pressable accessibilityRole="button" onPress={resumeUploads} style={styles.recoveryButton}>
@@ -239,16 +242,24 @@ export function HomeScreen() {
               <View key={recording.id} style={styles.pendingItem}>
                 <Body style={styles.pendingHint}>
                   {recording.discardRequested ? 'Discard requested' : new Date(recording.startedAt).toLocaleString(undefined, { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' })}
-                  {!recording.discardRequested ? ' · ' + (recording.seconds > 0 ? formatDuration(recording.seconds) : 'Duration checked during analysis') : null}
+                  {!recording.discardRequested && !recording.needsRecovery ? ' · ' + (recording.seconds > 0 ? formatDuration(recording.seconds) : 'Duration checked during analysis') : null}
                   {'\n'}{recording.discardRequested ? 'Waiting for deletion confirmation' :
+                    recording.missingAudio ? 'No audio was saved. You can discard this empty entry.' :
+                    recording.needsRecovery ? (recording.error || 'The file may be incomplete. Recovery checks it before upload.') :
                     uploadingId === recording.id ? uploadMessage : recording.error || 'Waiting to upload'}
                 </Body>
-                {recording.error && !recording.rejected && !recording.discardRequested && !needsAIConsent && !uploadingId ? (
+                {recording.needsRecovery && !recording.missingAudio && !recording.discardRequested ? (
+                  <Pressable accessibilityRole="button" style={styles.recoveryButton} disabled={busy || !!recoveringId}
+                    onPress={() => void recoverRecording(recording)}>
+                    <Body>{recoveringId === recording.id ? 'Checking audio…' : 'Recover recording'}</Body>
+                  </Pressable>
+                ) : null}
+                {recording.error && !recording.needsRecovery && !recording.rejected && !recording.discardRequested && !needsAIConsent && !uploadingId ? (
                   <Pressable accessibilityRole="button" onPress={() => retryUpload(recording.id)} style={styles.recoveryButton}>
                     <Body>Retry upload</Body>
                   </Pressable>
                 ) : null}
-                {!recording.discardRequested ? <Pressable accessibilityRole="button" accessibilityLabel="Discard saved recording"
+                {!recording.discardRequested && recoveringId !== recording.id ? <Pressable accessibilityRole="button" accessibilityLabel="Discard saved recording"
                   onPress={() => confirmDiscard(recording)} style={styles.recoveryButton}>
                   <Body style={{ color: colors.coral }}>Discard recording</Body>
                 </Pressable> : null}

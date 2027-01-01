@@ -61,6 +61,61 @@ const auth = { useAuth: () => ({ accessToken: 'test-token', user: { id: 'test-us
 const http = load('api/http.ts', { '@/config/env': { env: { backendUrl: 'http://test.invalid' } } });
 const flush = () => new Promise(resolve => setImmediate(resolve));
 
+test('the iPhone sign-in screen stays idle, and leaving sign-up cancels its lookup and timeout', async () => {
+  for (const mode of ['ios', 'reset', 'other']) {
+    const state = hooks();
+    const signals = [];
+    const timers = new Set();
+    let mount;
+    const { AuthScreen } = load('screens/AuthScreen.tsx', {
+      react: { ...state.react, useEffect: effect => { mount ??= effect; } },
+      'react-native': { Platform: { OS: 'ios' }, StyleSheet: { create: value => value },
+        ActivityIndicator: 'Spinner', KeyboardAvoidingView: 'Keyboard', Pressable: 'Pressable',
+        ScrollView: 'Scroll', TextInput: 'Input', View: 'View' },
+      '@/components/Typography': { Body: 'Body', Serif: 'Serif', Eyebrow: 'Eyebrow' },
+      '@/theme/tokens': { colors: {}, fonts: {} },
+      '@/config/env': { isSupabaseConfigured: true }, '@/config/legal': {},
+      '@/config/distribution': { iosRelease: mode === 'ios' },
+      '@/auth/AuthContext': { useAuth: () => ({ recovering: mode === 'reset' }) },
+      '@/api/auth': { isEmail: () => false },
+      '@/api/status': { fetchAuthStatus(signal) {
+        signals.push(signal);
+        return new Promise(() => {}); // Transport deliberately ignores abort.
+      } },
+    }, undefined, {
+      setTimeout(callback) { timers.add(callback); return callback; },
+      clearTimeout(id) { timers.delete(id); },
+    });
+    function button(node, name) {
+      if (!React.isValidElement(node)) return;
+      if (node.type === 'Pressable' && node.props.children?.props?.children === name) return node;
+      for (const child of React.Children.toArray(node.props.children)) {
+        const found = button(child, name);
+        if (found) return found;
+      }
+    }
+    const render = () => state.render(AuthScreen);
+    const screen = render();
+    const cleanup = mount();
+    assert.equal(signals.length, mode === 'other' ? 1 : 0);
+    assert.equal(timers.size, signals.length);
+    if (mode === 'ios') {
+      button(screen, 'Sign up').props.onPress();
+      assert.equal(signals.length, 1);
+      assert.equal(timers.size, 1);
+      button(render(), 'Sign in').props.onPress();
+      assert.equal(signals[0].aborted, true);
+      assert.equal(timers.size, 0);
+      button(render(), 'Sign up').props.onPress();
+      for (const timer of timers) timer();
+      assert.equal(signals[1].aborted, true);
+      assert.match(JSON.stringify(render()), /Verified sign-up is unavailable/);
+    }
+    cleanup();
+    assert.equal(timers.size, 0);
+  }
+});
+
 test('OAuth callback removes credentials before session setup, preserves unrelated URL state, and cleans failed callbacks', async () => {
   const window = { location: { href: '', origin: 'http://localhost:8081' }, history: { state: { key: 'router' },
     replaceState(state, _, url) { assert.equal(state.key, 'router'); window.location.href = url; },
@@ -1257,7 +1312,7 @@ test('old AI and lock-screen choices require recording acknowledgement on every 
 });
 
 test('denial, account switches, backgrounding and withdrawal during permission prompts cannot start the mic', async () => {
-  for (const scenario of ['declined', 'switched', 'withdrawn', 'background', 'success']) {
+  for (const scenario of ['declined', 'lock-consent', 'lock-permission', 'lock-mode', 'switched', 'withdrawn', 'background', 'success']) {
     const state = hooks();
     const appState = { currentState: 'active' };
     let owner = 'owner';
@@ -1281,21 +1336,32 @@ test('denial, account switches, backgrounding and withdrawal during permission p
           assert.equal(recording, true);
           if (calls.includes('prepare')) return scenario !== 'withdrawn';
           calls.push('consent');
+          if (scenario === 'lock-consent') appState.currentState = 'background';
           return scenario !== 'declined';
         },
       },
       '@/storage/pendingRecordings': { recordingId: () => 'clip' },
       './usePendingRecordings': { usePendingRecordings: () => ({}) },
       'expo-audio': {
-        AudioModule: { async requestRecordingPermissionsAsync() { calls.push('permission'); return { granted: true }; } },
-        setAudioModeAsync: async () => {}, RecordingPresets: { HIGH_QUALITY: {} },
+        AudioModule: { async requestRecordingPermissionsAsync() {
+          calls.push('permission');
+          if (scenario === 'lock-permission') appState.currentState = 'background';
+          return { granted: true };
+        } },
+        setAudioModeAsync: async options => {
+          if (scenario !== 'lock-mode') return;
+          if (options.allowsRecording) appState.currentState = 'background';
+          else calls.push('deactivate');
+        }, RecordingPresets: { HIGH_QUALITY: {} },
         useAudioRecorder: (_, callback) => { listener ??= callback; return recorder; },
       },
     });
     const render = () => state.render(() => RecordingProvider({ children: null })).props.value;
     const tap = render().toggleRecording;
     await Promise.all([tap(), tap()]);
-    if (scenario === 'declined') assert.deepEqual(calls, ['consent']);
+    if (scenario === 'declined' || scenario === 'lock-consent') assert.deepEqual(calls, ['consent']);
+    else if (scenario === 'lock-permission') assert.deepEqual(calls, ['consent', 'permission']);
+    else if (scenario === 'lock-mode') assert.deepEqual(calls, ['consent', 'permission', 'deactivate']);
     else if (scenario === 'success') {
       assert.deepEqual(calls, ['consent', 'permission', 'prepare', 'start']);
       listener({ isFinished: true, hasError: true, url: null });
