@@ -40,6 +40,9 @@ test('device archives must use the selected Apple ID even if the native project 
   assert.equal(check({ ...archive, PRODUCT_BUNDLE_IDENTIFIER: 'org.fixture.mirra' }).status, 0);
   assert.match(check({ ...archive, PRODUCT_BUNDLE_IDENTIFIER: 'com.mirra.app' }).stderr, /different bundle identifier/);
   assert.match(check({ ...archive, MIRRA_IOS_BUNDLE_IDENTIFIER: 'com.mirra.app', PRODUCT_BUNDLE_IDENTIFIER: 'com.mirra.app' }).stderr, /different app/);
+  for (const id of ['org.example.mirra.validation', 'org.example.mirra.captures']) {
+    assert.match(check({ ...archive, MIRRA_IOS_BUNDLE_IDENTIFIER: id, PRODUCT_BUNDLE_IDENTIFIER: id }).stderr, /test identifier/);
+  }
   assert.equal(check({ ...archive, PLATFORM_NAME: 'iphonesimulator' }).status, 0);
 });
 

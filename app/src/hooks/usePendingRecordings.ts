@@ -125,9 +125,9 @@ export function usePendingRecordings() {
       try {
         // NWPathMonitor emits route changes locally. Older installed builds
         // without ExpoNetwork can still recover through timed retries.
-        const { addNetworkStateListener } = require('expo-network') as typeof import('expo-network');
-        network = addNetworkStateListener(state => {
-          if (!network || !canRun() || state.isConnected == null || state.isConnected === online) return;
+        const { observeIPhoneNetwork } = require('@/utils/iphoneNetwork') as typeof import('@/utils/iphoneNetwork');
+        network = observeIPhoneNetwork(state => {
+          if (!network || !canRun() || state.isConnected === online) return;
           online = state.isConnected;
           if (online) reconnect();
           else suspend();

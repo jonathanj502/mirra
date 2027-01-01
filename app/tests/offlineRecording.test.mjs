@@ -12,8 +12,10 @@ function load(file, dependencies, globals = {}) {
     compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022, jsx: ts.JsxEmit.React, esModuleInterop: true },
   });
   const module = { exports: {} };
+  let networkModule;
   new Function('require', 'module', 'exports', ...Object.keys(globals), outputText)(name => {
     if (name === '@/privacy/aiConsent') return { onAIConsentChange: () => () => {}, ...dependencies[name] };
+    if (name === '@/utils/iphoneNetwork') return networkModule ??= dependencies[name] ?? load('utils/iphoneNetwork.ts', dependencies);
     if (name === '@/auth/webCallback') return load('auth/webCallback.ts', {});
     if (name === '@/storage/deletedAccount') {
       return dependencies[name] ?? { resumeDeletedAccountCleanup: async () => {} };
@@ -962,6 +964,133 @@ for (const platform of ['ios', 'web']) test(platform + ' auth schedules one near
     assert.equal(timers.size, 0);
   } finally { state.unmount(); }
 });
+
+test('a pending upload and a late session retry share one iPhone route until the last consumer leaves', async () => {
+  const streams = [];
+  let removed = 0;
+  const { observeIPhoneNetwork } = load('utils/iphoneNetwork.ts', {
+    'expo-network': { addNetworkStateListener(fn) { streams.push(fn); return { remove() { removed++; } }; } },
+  });
+  const upload = [], auth = [];
+  const first = observeIPhoneNetwork(route => upload.push(route.isConnected));
+  streams[0]({ isConnected: false });
+  const later = observeIPhoneNetwork(route => auth.push(route.isConnected));
+  await Promise.resolve();
+  assert.equal(streams.length, 1);
+  assert.deepEqual(auth, [false], 'Session retry sees an already-offline iPhone');
+  first.remove();
+  assert.equal(removed, 0);
+  streams[0]({ isConnected: true });
+  assert.deepEqual(auth, [false, true]);
+  assert.deepEqual(upload, [false]);
+  later.remove();
+  later.remove();
+  assert.equal(removed, 1);
+  const again = observeIPhoneNetwork(route => upload.push(route.isConnected));
+  streams[0]({ isConnected: false });
+  await Promise.resolve();
+  assert.deepEqual(upload, [false], 'A suspended observer cannot feed a new session');
+  streams[1]({ isConnected: false });
+  const pending = observeIPhoneNetwork(route => auth.push(route.isConnected));
+  streams[1]({ isConnected: true });
+  await Promise.resolve();
+  assert.deepEqual(auth, [false, true, true], 'A late offline replay must not block a newer connection');
+  pending.remove();
+  again.remove();
+  assert.equal(removed, 2);
+});
+
+for (const scenario of ['iPhone offline', 'browser offline', 'service outage', 'older iPhone']) {
+  test(scenario + ' session renewal avoids idle retry loops and releases the connection listener', async () => {
+    const state = hooks();
+    const web = scenario === 'browser offline';
+    const timers = new Map();
+    let visibility, connection, notify;
+    let reads = 0;
+    let now = 1_000_000;
+    let working = false;
+    const initial = { user: { id: 'owner' }, access_token: 'valid', expires_at: now / 1000 + 30 * 86400 };
+    const browser = { navigator: { onLine: false },
+      addEventListener(name, fn) { assert.equal(name, 'online'); connection = fn; },
+      removeEventListener(_, fn) { if (connection === fn) connection = undefined; },
+    };
+    const { AuthProvider } = load('auth/AuthContext.tsx', {
+      react: state.react, 'react-native': { Platform: { OS: web ? 'web' : 'ios' },
+        AppState: { currentState: 'active', addEventListener(_, fn) { visibility = fn; return { remove() {} }; } },
+        Linking: { getInitialURL: async () => null, addEventListener: () => ({ remove() {} }) } },
+      'expo-network': { addNetworkStateListener(fn) {
+        if (scenario === 'older iPhone') throw Error('No native network module');
+        connection = fn;
+        fn({ isConnected: scenario === 'service outage' });
+        return { remove() { if (connection === fn) connection = undefined; } };
+      } },
+      '@/storage/deletedAccount': { resumeDeletedAccountCleanup: async () => {}, watchAccountRemoval: () => () => {},
+        deletedInThisSession: () => false },
+      '@react-native-async-storage/async-storage': { getItem: async () => null, removeItem: async () => {} },
+      'expo-auth-session': {}, 'expo-auth-session/build/QueryParams': {}, 'expo-web-browser': { maybeCompleteAuthSession() {} },
+      '@/api/auth': {}, '@/api/pkce': {}, '@/api/supabase': { authStorageKey: 'sample', supabase: { auth: {
+        async getSession() {
+          if (++reads === 1) return { data: { session: initial } };
+          if (!working) return { data: { session: null }, error: Error('Temporary failure') };
+          return { data: { session: { ...initial, access_token: 'renewed', expires_at: now / 1000 + 3600 } } };
+        },
+        onAuthStateChange(fn) { notify = fn; return { data: { subscription: { unsubscribe() {} } } }; },
+      } } },
+    }, {
+      window: web ? browser : undefined,
+      Date: class extends Date { static now() { return now; } },
+      setTimeout(fn, ms) { timers.set(fn, ms); return fn; },
+      clearTimeout(fn) { timers.delete(fn); },
+      setInterval() { assert.fail('No repeating timer'); },
+    });
+    const fire = async () => {
+      assert.equal(timers.size, 1);
+      const [fn, delay] = [...timers][0];
+      timers.delete(fn);
+      now += delay;
+      await fn();
+    };
+    const render = () => state.render(() => AuthProvider({ children: null })).props.value;
+    try {
+      render();
+      await until(() => render().accessToken === 'valid');
+      assert.equal(connection, undefined);
+      assert.deepEqual([...timers.values()], [2_147_000_000]);
+      await fire();
+      assert.equal(reads, 1, 'The signed timer boundary is not an early refresh');
+      await fire();
+      assert.equal(render().accessToken, 'valid', 'Keep the offline owner');
+      if (scenario.endsWith('offline')) {
+        assert.equal(reads, web ? 1 : 2);
+        assert.equal(timers.size, 0);
+        assert.equal(typeof connection, 'function');
+        const stale = connection;
+        visibility('background');
+        assert.equal(connection, undefined);
+        stale({ isConnected: true });
+        assert.equal(timers.size, 0);
+        visibility('active');
+        await fire();
+        assert.equal(timers.size, 0);
+        stale({ isConnected: true });
+        assert.equal(timers.size, 0, 'Ignore a late notification from the previous subscription');
+        browser.navigator.onLine = true;
+        connection({ isConnected: true });
+        assert.deepEqual([...timers.values()], [0]);
+      } else {
+        assert.deepEqual([...timers.values()], [60_000], 'A reachable network does not bypass service backoff');
+      }
+      assert.equal(connection, undefined);
+      working = true;
+      await fire();
+      assert.equal(render().accessToken, 'renewed');
+      assert.deepEqual([...timers.values()], [3540_000]);
+      notify('SIGNED_OUT', null);
+      assert.equal(render().accessToken, null);
+      assert.equal(timers.size, 0);
+    } finally { state.unmount(); }
+  });
+}
 
 test('installed Supabase SDK refreshes within one minute of expiry with native polling disabled', async () => {
   const { createClient } = await import('@supabase/supabase-js');

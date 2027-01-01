@@ -1,5 +1,7 @@
-"""Stop future provider requests for a recording that has been deleted."""
+"""Stop new provider sends when a conversation or account is removed."""
+from collections.abc import Iterable
 from contextlib import contextmanager
+from dataclasses import dataclass, field
 from threading import Event, Lock
 
 from fastapi import HTTPException
@@ -10,17 +12,25 @@ class RecordingCancelled(OpenAIError):
     """The SDK propagates OpenAIError without retrying a cancelled send."""
 
 
+@dataclass
+class _Context:
+    owner: str
+    keys: frozenset[str] | None
+    # Keep IDs only while discovering the latest conversation or a week.
+    # An unrelated discard in that interval must not interrupt a chat.
+    removed: set[str] = field(default_factory=set)
+
+
 _lock = Lock()
-_active: dict[tuple[str, str], Event] = {}
+# A conversation can have several simultaneous chats or a processing job.
+_active: dict[Event, _Context] = {}
 
 
 @contextmanager
-def track_recording(owner: str, key: str):
-    # Both processing paths hold the single pipeline slot. Register before
-    # the final owner and tombstone checks, and release on every error.
+def _track(owner: str, keys: frozenset[str] | None, detail: str):
     flag = Event()
     with _lock:
-        _active[owner, key] = flag
+        _active[flag] = _Context(owner, keys)
     try:
         yield flag
     except OpenAIError as exc:
@@ -28,16 +38,44 @@ def track_recording(owner: str, key: str):
         # finish in a transport error if a connection was already in flight.
         if not flag.is_set():
             raise
-        raise HTTPException(410, 'This recording was discarded.') from exc
+        raise HTTPException(410, detail) from exc
     finally:
         with _lock:
-            del _active[owner, key]
+            del _active[flag]
+
+
+def track_recording(owner: str, key: str):
+    return _track(owner, frozenset([key]), 'This recording was discarded.')
+
+
+def track_reflection(owner: str, key: str | None = None):
+    # Start tracking before reading context, including the implicit latest
+    # conversation. A deletion during those reads cannot be missed.
+    keys = frozenset([key]) if key is not None else None
+    return _track(owner, keys, 'This coaching context was removed. Return to your conversations.')
+
+
+def set_reflection_context(flag: Event, keys: Iterable[str]):
+    selected = frozenset(keys)
+    with _lock:
+        context = _active[flag]
+        context.keys = selected
+        if not context.removed.isdisjoint(selected):
+            flag.set()
+        context.removed.clear()
+    check_cancelled(flag)
 
 
 def cancel_recording(owner: str, key: str | None = None):
     with _lock:
-        for (user_id, recording_id), flag in _active.items():
-            if user_id == owner and (key is None or recording_id == key):
+        for flag, context in _active.items():
+            if context.owner != owner:
+                continue
+            if key is None:
+                flag.set()
+            elif context.keys is None:
+                context.removed.add(key)
+            elif key in context.keys:
                 flag.set()
 
 

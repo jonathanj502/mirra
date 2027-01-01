@@ -33,6 +33,19 @@ test('the native captures use only fictional history and a valid passage offset'
   }
 });
 
+test('the screenshot time is separate from authentication expiry', async () => {
+  const now = Date.parse('2027-01-01T20:00Z');
+  const statusBar = Date.parse('2027-01-01T09:41Z');
+  const { respond, session } = fixture.fixtures(now, statusBar);
+  const items = await (await respond(fixture.API + '/debriefs')).json();
+  assert.equal(Date.parse(items[0].created_at), statusBar - 3600000);
+  assert.equal(session.expires_at, now / 1000 + 3600);
+  const early = Date.parse('2027-01-04T00:02Z');
+  const monday = fixture.fixtures(early, Date.parse('2027-01-04T09:41Z'));
+  const rows = await (await monday.respond(fixture.API + '/debriefs')).json();
+  assert.ok(rows.every(row => Date.parse(row.created_at) < early && row.created_at.startsWith('2027-01-04')));
+});
+
 test('simulator data cannot be used as a production bundle or send uploads', async () => {
   const { respond } = fixture.fixtures(Date.now());
   for (const [url, method] of [['https://other.invalid/debriefs', 'GET'], [fixture.API + '/recordings', 'POST'],

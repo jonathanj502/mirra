@@ -203,7 +203,15 @@ try {
   const waitText = text => page.getByText(text).filter({ visible: true }).first().waitFor();
   const waitDelete = () => page.waitForRequest(request => request.method() === 'DELETE');
   await page.goto(base);
-  await click('Sign up');
+  const identifier = page.getByLabel('Email or username', { exact: true });
+  const currentPassword = page.getByLabel('Password', { exact: true });
+  await identifier.fill(user.email);
+  await currentPassword.fill('synthetic-only');
+  await click('Sign in form');
+  assert.equal(await button('Sign in').count(), 1, 'Only the submit button is named Sign in');
+  assert.equal(await currentPassword.inputValue(), 'synthetic-only');
+  await click('Sign up form');
+  assert.equal(await page.getByLabel('New password', { exact: true }).inputValue(), '', 'Switching modes clears the old password');
   await page.getByLabel('Email address').fill(user.email);
   await page.getByLabel('New password').fill('synthetic-only');
   await click('Send confirmation email');

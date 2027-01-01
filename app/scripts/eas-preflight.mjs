@@ -14,7 +14,7 @@ if (local || process.env.EAS_BUILD_PROFILE === 'production') {
   const problems = [...validators.productionErrors(process.env, config), ...await releaseProblems(config)];
   const { ios } = JSON.parse(readFileSync(new URL('../app.json', import.meta.url), 'utf8')).expo;
   if (process.env.EAS_BUILD_PLATFORM !== 'android') {
-    try { validators.iosIdentifier(process.env, ios?.bundleIdentifier); }
+    try { validators.iosIdentifier(process.env, ios?.bundleIdentifier, true); }
     catch (error) { problems.push(error.message); }
   }
   if (problems.length) {

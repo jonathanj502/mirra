@@ -106,8 +106,9 @@ def test_unhandled_provider_error_does_not_log_conversation_content(caplog):
     db.auth.admin.delete_user.side_effect = RuntimeError('private-message-marker')
     app.dependency_overrides[get_db] = lambda: db
     app.dependency_overrides[verify_token] = lambda: 'owner'
-    response = TestClient(app).delete('/account')
+    response = TestClient(app).delete('/account', headers={'Authorization': 'Bearer fixture'})
     assert response.status_code == 500
+    assert response.headers['cache-control'] == 'private, no-store'
     assert 'private-message-marker' not in caplog.text
     assert 'RuntimeError' in caplog.text
 
@@ -136,3 +137,14 @@ def test_readiness_matches_client_project_and_terms_without_exposing_secrets(mon
         'auth_project': sha256(b'https://project.supabase.co').hexdigest(),
         'monthly_debrief_limit': 7,
     }
+
+
+def test_auth_and_private_errors_are_not_cacheable():
+    client = TestClient(app)
+    with patch("app.main._auth_provider_settings", return_value={}):
+        policy = client.get("/auth/status")
+    assert policy.status_code == 200
+    assert policy.headers["cache-control"] == "private, no-store"
+    response = client.get("/account/export", headers={"Authorization": "Bearer expired-fixture"})
+    assert response.status_code == 401
+    assert response.headers["cache-control"] == "private, no-store"

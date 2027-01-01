@@ -29,7 +29,9 @@ from app.rate_limit import check_login_limit, check_reflect_limit
 from app.pipeline import coordinator
 from app.pipeline.transcription import TranscriptionInputTooLarge
 from app.recording_jobs import RecordingJobs, RecordingUpload, recording_key, UPLOAD_CHUNK_BYTES, SUPPORTED_AUDIO_TYPES
-from app.pipeline.cancellation import cancel_recording, check_cancelled, track_recording
+from app.pipeline.cancellation import (
+    cancel_recording, check_cancelled, set_reflection_context, track_recording, track_reflection,
+)
 from app.usage import complete_recording, get_usage
 from app.user_settings import fetch_user_settings, save_user_settings
 
@@ -69,13 +71,18 @@ _pipeline_slot = BoundedSemaphore(1)
 @app.middleware("http")
 async def catch_unhandled_exceptions(request: Request, call_next):
     try:
-        return await call_next(request)
+        response = await call_next(request)
     except Exception as exc:
         # Provider/validation exception messages can contain conversation content. Keep stack
         # locations and the exception type, never its message, body or request credentials.
         logger.error("Unhandled %s on %s %s\n%s", type(exc).__name__, request.method, request.url.path,
                      ''.join(traceback.format_tb(exc.__traceback__)))
-        return JSONResponse(status_code=500, content={"detail": "Internal server error"})
+        response = JSONResponse(status_code=500, content={"detail": "Internal server error"})
+    # Do not let a browser or native URL cache retain account data or an
+    # authentication response after deletion or a change of account.
+    if "authorization" in request.headers or request.url.path.startswith("/auth/"):
+        response.headers["Cache-Control"] = "private, no-store"
+    return response
 
 
 app.add_middleware(
@@ -295,6 +302,9 @@ def account_export(user_id: str = Depends(verify_token), db: Client = Depends(ge
         deleted_ids.extend(row['debrief_id'] for row in markers)
         if len(markers) < 500:
             break
+    # Receipt metadata can outlive the uploaded file. Preserve that data
+    # without telling the owner a finished conversation is still pending.
+    uploads = recording_jobs.export(user_id)
     return AccountExport(
         exported_at=datetime.now(timezone.utc),
         user_id=user_id,
@@ -302,7 +312,8 @@ def account_export(user_id: str = Depends(verify_token), db: Client = Depends(ge
         settings=fetch_user_settings(db, user_id),
         debriefs=rows,
         deleted_conversation_ids=deleted_ids,
-        pending_recordings=recording_jobs.export(user_id),
+        pending_recordings=[job for job in uploads if job['status'] != 'completed'],
+        completed_upload_receipts=[job for job in uploads if job['status'] == 'completed'],
     )
 
 
@@ -326,9 +337,9 @@ def _account_not_found(exc: Exception) -> bool:
     return str(getattr(exc, 'status', '')) == '404' and getattr(exc, 'code', None) == 'user_not_found'
 
 
-def _require_recording_owner(db: Client, user_id: str, *, queued=False):
+def _require_current_account(db: Client, user_id: str, *, queued=False):
     # Signed tokens and durable work can both outlive a deleted user. Do not
-    # process an unverified clip, or purge a queued one on a transport error.
+    # start new processing, or purge a queued clip on a transport error.
     try:
         account = db.auth.admin.get_user_by_id(user_id)
     except Exception as exc:
@@ -425,7 +436,7 @@ def _process_session(audio, started_at, client_duration_seconds, title, user_id,
 
     if get_usage(db, user_id)['remaining'] <= 0:
         raise HTTPException(402, 'Monthly debrief limit reached')
-    _require_recording_owner(db, user_id)
+    _require_current_account(db, user_id)
     user_settings = fetch_user_settings(db, user_id)
     try:
         result = coordinator.run(audio.file, content_type=content_type, coaching_goal=user_settings.coaching_goal,
@@ -506,7 +517,7 @@ def start_recording_upload(payload: RecordingUpload, user_id: str = Depends(veri
             return completed
         if get_usage(db, user_id)['remaining'] <= 0:
             raise HTTPException(402, 'Monthly debrief limit reached')
-        _require_recording_owner(db, user_id)
+        _require_current_account(db, user_id)
         return recording_jobs.create(user_id, payload)
 
 
@@ -551,7 +562,7 @@ def _run_recording_job(job, path, progress):
     with _pipeline_slot, track_recording(user_id, key) as cancelled:
         if _recording_result(db, user_id, key):
             return
-        _require_recording_owner(db, user_id, queued=True)
+        _require_current_account(db, user_id, queued=True)
         if get_usage(db, user_id)['remaining'] <= 0:
             raise HTTPException(402, 'Monthly debrief limit reached')
         # Auth tokens can expire while a job runs. Work is bound to its authenticated upload owner.
@@ -585,20 +596,26 @@ def reflect_week(
     if payload.conversation_id or week_key.weekday() != 0:
         raise HTTPException(422, "Choose one week starting on Monday.")
     check_reflect_limit(user_id)
-    rows = _summary_rows(db, user_id)
-    weeks = build_progress(rows, max_weeks=26).weeks
-    week = next((item for item in weeks if item.week_key == week_key.isoformat()), None)
-    if week is None or not week.conversation_count:
-        raise HTTPException(404, "No saved conversations for that week. Refresh Progress and try again.")
+    with track_reflection(user_id) as cancelled:
+        _require_current_account(db, user_id)
+        rows = _summary_rows(db, user_id)
+        weeks = build_progress(rows, max_weeks=26).weeks
+        week = next((item for item in weeks if item.week_key == week_key.isoformat()), None)
+        if week is None or not week.conversation_count:
+            raise HTTPException(404, "No saved conversations for that week. Refresh Progress and try again.")
 
-    preferences = fetch_user_settings(db, user_id)
-    text = generate_reflection(
-        [], payload, week=week, coaching_tone=preferences.coaching_tone,
-        coaching_depth=preferences.coaching_depth, coaching_goal=preferences.coaching_goal,
-    )
-    if not text:
-        raise HTTPException(503, "Weekly coaching is unavailable right now. Your message is here to retry.")
-    return {"reply": text, "used_model": True}
+        set_reflection_context(cancelled, (str(item.id) for item in week.conversations))
+        preferences = fetch_user_settings(db, user_id)
+        check_cancelled(cancelled)
+        text = generate_reflection(
+            [], payload, week=week, coaching_tone=preferences.coaching_tone,
+            coaching_depth=preferences.coaching_depth, coaching_goal=preferences.coaching_goal,
+            cancelled=cancelled,
+        )
+        check_cancelled(cancelled)
+        if not text:
+            raise HTTPException(503, "Weekly coaching is unavailable right now. Your message is here to retry.")
+        return {"reply": text, "used_model": True}
 
 
 @app.post("/reflect", response_model=ReflectResponse)
@@ -607,25 +624,28 @@ def reflect(
     user_id: str = Depends(verify_token),
     db: Client = Depends(get_db),
 ):
-    if payload.conversation_id:
-        row = _fetch_debrief_row(db, user_id, str(payload.conversation_id))
-        if not row:
-            raise HTTPException(status_code=404, detail="Debrief not found")
-        rows = [row]
-    else:
-        rows = _fetch_debrief_rows(db, user_id, limit=1)
-
-    user_settings = fetch_user_settings(db, user_id)
     check_reflect_limit(user_id)
-    text = generate_reflection(
-        rows,
-        payload,
-        coaching_tone=user_settings.coaching_tone,
-        coaching_depth=user_settings.coaching_depth,
-        include_transcript=user_settings.include_transcript_in_reflect,
-        coaching_goal=user_settings.coaching_goal,
-    )
-    if text:
-        return {"reply": text, "used_model": True}
+    target = str(payload.conversation_id) if payload.conversation_id else None
+    with track_reflection(user_id, target) as cancelled:
+        _require_current_account(db, user_id)
+        preferences = fetch_user_settings(db, user_id)
+        include = preferences.include_transcript_in_reflect
+        if target:
+            row = _fetch_debrief_row(db, user_id, target, include_transcript=include)
+            if not row:
+                raise HTTPException(status_code=404, detail="Debrief not found")
+            rows = [row]
+        else:
+            rows = _fetch_debrief_rows(db, user_id, limit=1, include_transcript=include)
 
-    return {"reply": fallback_reflection(rows, payload.prompt), "used_model": False}
+        set_reflection_context(cancelled, (str(item['id']) for item in rows))
+        text = generate_reflection(
+            rows, payload, coaching_tone=preferences.coaching_tone,
+            coaching_depth=preferences.coaching_depth, include_transcript=include,
+            coaching_goal=preferences.coaching_goal, cancelled=cancelled,
+        )
+        check_cancelled(cancelled)
+        if text:
+            return {"reply": text, "used_model": True}
+
+        return {"reply": fallback_reflection(rows, payload.prompt), "used_model": False}

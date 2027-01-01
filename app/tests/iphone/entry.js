@@ -13,7 +13,12 @@ if (Platform.OS !== 'ios' || process.env.EXPO_PUBLIC_WEBSITE_URL !== 'https://mi
   process.env.EXPO_PUBLIC_SUPABASE_URL !== AUTH || process.env.EXPO_PUBLIC_SUPABASE_ANON_KEY !== MARKER) {
   throw new Error('This entry is restricted to the isolated screenshot build.');
 }
-const { session, respond } = fixtures(Date.now());
+// Align the examples with the displayed 9:41 status bar. Keep the
+// disposable session's true expiry separate from the sample clock.
+const now = Date.now();
+const clock = new Date(now);
+clock.setUTCHours(9, 41, 0, 0);
+const { session, respond } = fixtures(now, clock.getTime());
 globalThis.fetch = respond;
 
 function FixtureRoot() {

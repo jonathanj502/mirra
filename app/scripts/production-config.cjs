@@ -20,8 +20,12 @@ function publicKey(value) {
 
 // This checks format and a known collision. Only Apple can confirm ownership.
 // An explicit override also selects the same ID for local native prebuilds.
-function iosIdentifier(env, fallback) {
+function iosIdentifier(env, fallback, storeCheck = false) {
   const value = env.MIRRA_IOS_BUNDLE_IDENTIFIER ?? fallback;
+  if ((storeCheck || env.EAS_BUILD_PROFILE === 'production' || env.ACTION === 'install') &&
+      /^org\.example\.mirra\./i.test(value)) {
+    throw new Error('Use a registered iOS bundle ID for distribution. The test identifier cannot ship.');
+  }
   if (typeof value !== 'string' || value.toLowerCase() === 'com.mirra.app' ||
       !/^[a-zA-Z0-9-]+(?:\.[a-zA-Z0-9-]+)+$/.test(value)) {
     throw new Error('Use the Apple team’s registered iOS bundle ID in MIRRA_IOS_BUNDLE_IDENTIFIER or app.json. com.mirra.app belongs to a different app.');

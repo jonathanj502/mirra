@@ -106,8 +106,8 @@ export function AuthScreen() {
   }, []);
 
   function change(next: Mode) {
+    if (lock.current || next === mode) return;
     setShowPassword(false);
-    if (lock.current) return;
     setMode(next);
     setMessage('');
     setPassword('');
@@ -174,7 +174,9 @@ export function AuthScreen() {
             {signIn || signUp ? (
               <View style={styles.modeSwitch}>
                 {(['sign-in', 'sign-up'] as const).map(next => (
-                  <Pressable key={next} accessibilityRole="button" accessibilityState={{ selected: mode === next }} aria-pressed={mode === next}
+                  <Pressable key={next} accessibilityRole="button"
+                    accessibilityLabel={next === 'sign-in' ? 'Sign in form' : 'Sign up form'}
+                    accessibilityState={{ selected: mode === next }} aria-pressed={mode === next}
                     disabled={sending} onPress={() => change(next)} style={[styles.modeButton, mode === next && styles.modeButtonActive]}>
                     <Body style={[styles.modeText, mode === next && styles.modeTextActive]}>{next === 'sign-in' ? 'Sign in' : 'Sign up'}</Body>
                   </Pressable>

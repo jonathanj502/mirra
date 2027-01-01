@@ -83,15 +83,37 @@ export function locatePassage(text: string, offset: number, length: number) {
     if (++i === offset + length) {
       let from = Math.max(0, start - 85);
       let to = Math.min(text.length, index + 135);
+      // Prefer whole turns, never a spare speaker label. For one long
+      // turn, stop at a complete word if one fits in the bounded window.
       if (from < 32) from = 0;
-      else {
-        const boundary = text.slice(from, start).search(/\s/);
-        if (boundary >= 0 && boundary < 24) from += boundary + 1;
+      else if (text[from - 1] !== '\n') {
+        const lead = text.slice(from, start);
+        const line = lead.indexOf('\n');
+        const word = lead.search(/\s/);
+        if (line >= 0) from += line + 1;
+        else {
+          // The left edge itself may fall inside "Speaker part2_B: ".
+          // Look back at most one label, even on a full-day transcript.
+          const edge = Math.max(0, from - 80);
+          const turn = edge + text.slice(edge, from).lastIndexOf('\n') + 1;
+          const label = /^Speaker [^:\n]{1,64}: ?/.exec(text.slice(turn, start));
+          if (label && turn + label[0].length > from) from = turn;
+          else if (!/\s/.test(text[from - 1]) && word >= 0 && word < 24) from += word + 1;
+        }
+      }
+      if (to < text.length && text[to] !== '\n') {
+        const tail = text.slice(index, to);
+        const line = tail.lastIndexOf('\n');
+        const word = tail.lastIndexOf(' ');
+        if (line >= 0) to = index + line;
+        else if (!/\s/.test(text[to]) && word > 90) to = index + word;
       }
       if (from && /[\uDC00-\uDFFF]/.test(text[from])) from--;
       if (to < text.length && /[\uDC00-\uDFFF]/.test(text[to])) to++;
-      return { start, before: (from ? '…' : '') + text.slice(from, start), match: text.slice(start, index),
-        after: text.slice(index, to) + (to < text.length ? '…' : '') };
+      const prefix = from && text[from - 1] !== '\n' ? '…' : '';
+      const suffix = to < text.length && text[to] !== '\n' ? '…' : '';
+      return { start, before: prefix + text.slice(from, start), match: text.slice(start, index),
+        after: text.slice(index, to).trimEnd() + suffix };
     }
   }
   return null;

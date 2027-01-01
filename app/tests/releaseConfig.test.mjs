@@ -48,7 +48,7 @@ test('production builds reject development endpoints and privileged keys', () =>
   const iosRelease = { ...valid, EAS_BUILD_PLATFORM: 'ios', MIRRA_IOS_BUNDLE_IDENTIFIER: undefined };
   assert.throws(() => run(iosRelease), /registered iOS bundle ID/);
   assert.throws(() => run({ ...iosRelease, EAS_BUILD_PROFILE: undefined, EAS_BUILD_PLATFORM: undefined, MIRRA_RELEASE_BUILD: '1' }), /registered iOS bundle ID/);
-  for (const bad of ['', 'COM.MIRRA.APP', 'com..test', 'org.invalid.*', 'org.app bad']) {
+  for (const bad of ['', 'COM.MIRRA.APP', 'com..test', 'org.invalid.*', 'org.app bad', 'org.example.mirra.validation']) {
     assert.throws(() => run({ ...iosRelease, MIRRA_IOS_BUNDLE_IDENTIFIER: bad }), /registered iOS bundle ID/);
   }
   const configured = run({ ...iosRelease, MIRRA_IOS_BUNDLE_IDENTIFIER: 'org.fixture.mirra' });

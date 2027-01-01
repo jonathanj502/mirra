@@ -149,6 +149,7 @@ type RawUserSettings = {
 
 type RawAccountExport = {
   pending_recordings?: Record<string, unknown>[];
+  completed_upload_receipts?: Record<string, unknown>[];
   deleted_conversation_ids?: string[];
   exported_at: string;
   user_id: string;
@@ -294,9 +295,12 @@ function toUserSettings(raw: RawUserSettings): UserSettings {
 }
 
 function toAccountExport(raw: RawAccountExport): AccountExport {
+  // Older servers included short-lived completion receipts in the queue.
+  const uploads = raw.pending_recordings ?? [];
   return {
     deletedConversationIds: raw.deleted_conversation_ids ?? [],
-    pendingRecordings: raw.pending_recordings ?? [],
+    pendingRecordings: uploads.filter(item => item.status !== 'completed'),
+    completedUploadReceipts: raw.completed_upload_receipts ?? uploads.filter(item => item.status === 'completed'),
     exportedAt: raw.exported_at,
     userId: raw.user_id,
     profile: toProfileSummary(raw.profile),

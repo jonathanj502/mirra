@@ -141,6 +141,7 @@ export function ProgressScreen() {
 
   const todayIdx = w.label === 'This week' ? (new Date().getUTCDay() + 6) % 7 : null;
   const hasConversations = w.convs > 0;
+  const period = w.label === 'This week' ? 'this week' : 'that week';
   const reflectSubject = w.label === 'This week' ? 'this week’s patterns' : 'the week of ' + w.short;
 
   return (
@@ -183,7 +184,7 @@ export function ProgressScreen() {
                 <Body style={[styles.dailyDelta, { color: colors.muted }]}>
                   {totalDelta > 0 ? '↑' : totalDelta < 0 ? '↓' : ''} {Math.abs(totalDelta)} min
                 </Body>
-                <Body style={styles.dailyDeltaSub}>vs last week</Body>
+                <Body style={styles.dailyDeltaSub}>vs previous week</Body>
               </View>
             )}
           </View>
@@ -199,7 +200,7 @@ export function ProgressScreen() {
       {/* Patterns */}
       <View style={styles.patterns}>
         <View style={styles.patternsHead}>
-          <Eyebrow>Patterns this week</Eyebrow>
+          <Eyebrow>Patterns {period}</Eyebrow>
           <Body style={styles.tapHint}>Tap to expand</Body>
         </View>
 
@@ -209,7 +210,7 @@ export function ProgressScreen() {
           eyebrow="Speaking share" delta={dTalkListen}
           value={hasConversations ? `${w.talkListen} / ${100 - w.talkListen}` : 'Unavailable'} unit="you / others"
           summary={hasConversations ? 'Estimated from saved speech duration.' : 'Awaiting conversation data.'} accent={colors.terracotta} chartKind="donut" defaultOpen={hasConversations && weekIdx === progress?.currentWeekIndex}
-          blurb={prevW ? `${w.talkListen}% this week, ${prevW.talkListen}% last week.` : `${w.talkListen}% of the time this week.`}
+          blurb={prevW ? `Speaking share was ${prevW.talkListen}% for ${prevW.label}.` : undefined}
         >
           <View style={styles.rowCenter}>
             <Donut size={130} stroke={20} segments={[{ value: w.talkListen, color: colors.terracotta }, { value: 100 - w.talkListen, color: colors.sage }]} centerLabel={`${w.talkListen}%`} centerSub="you" />
@@ -220,7 +221,7 @@ export function ProgressScreen() {
                   const dd = w.talkListen - prevW.talkListen;
                   return (
                     <Body style={styles.pipNote}>
-                      {dd === 0 ? 'No change' : `${dd > 0 ? '↑' : '↓'} ${Math.abs(dd)} pp from last week`}
+                      {dd === 0 ? 'No change' : `${dd > 0 ? '↑' : '↓'} ${Math.abs(dd)} pp from the previous week`}
                     </Body>
                   );
                 })()}
@@ -256,7 +257,7 @@ export function ProgressScreen() {
           eyebrow="Turn-taking" delta={dOffset}
           value={w.turnOffsetTrend.some(point => point.ms != null) ? `${w.turnOffsetAvg > 0 ? '+' : ''}${w.turnOffsetAvg}` : 'Unavailable'} unit="ms avg"
           summary={hasConversations ? 'Estimated from saved interruption signals.' : 'Awaiting turn-taking data.'} accent={colors.terracotta} chartKind="line"
-          blurb="Average gap between speakers' turns each day this week. Days without conversations are blank."
+          blurb="Average gap between speakers' turns each day. Days without conversations are blank."
         >
           <TurnOffsetChart data={w.turnOffsetTrend} width={chartWidth} height={170} />
           <OffsetZoneLegend />
@@ -287,7 +288,7 @@ export function ProgressScreen() {
         <ExpandableMetric
           key={`v-${weekIdx}`}
           eyebrow="Vocabulary" value={`${Math.round(w.ttrAvg * 100)}%`} unit="weekly avg"
-          summary={`${comma(w.ttrCounts.total)} estimated words this week.`}
+          summary={`${comma(w.ttrCounts.total)} estimated words ${period}.`}
           accent={colors.sand} chartKind="bar"
         >
           <SerifItalic style={styles.vocabLine}>
@@ -295,7 +296,7 @@ export function ProgressScreen() {
           </SerifItalic>
           <View>
             <View style={styles.vocabHead}>
-              <Eyebrow>Possible filler words this week</Eyebrow>
+              <Eyebrow>Possible filler words {period}</Eyebrow>
               <Body style={styles.vocabHeadMeta}>{w.topFillers.reduce((a, b) => a + b.count, 0)} total</Body>
             </View>
             <FillerBars items={w.topFillers} />

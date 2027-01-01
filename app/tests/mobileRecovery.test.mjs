@@ -12,7 +12,9 @@ function load(file, dependencies, window, globals = {}) {
     module: ts.ModuleKind.CommonJS, jsx: ts.JsxEmit.React, target: ts.ScriptTarget.ES2022, esModuleInterop: true,
   } });
   const module = { exports: {} };
+  let networkModule;
   const require = (name) => {
+    if (name === '@/utils/iphoneNetwork') return networkModule ??= dependencies[name] ?? load('utils/iphoneNetwork.ts', dependencies);
     if (name === '@/auth/webCallback') return load('auth/webCallback.ts', {}, window);
     if (name === '@/storage/deletedAccount') {
       return dependencies[name] ?? { resumeDeletedAccountCleanup: async () => {} };
@@ -218,8 +220,11 @@ test('the iPhone sign-in screen stays idle, and leaving sign-up cancels its look
     assert.equal(signals.length, mode === 'other' ? 1 : 0);
     assert.equal(timers.size, signals.length);
     if (mode === 'ios') {
+      assert.equal(button(screen, 'Sign in').props.accessibilityLabel, 'Sign in form');
+      assert.equal(button(screen, 'Sign up').props.accessibilityLabel, 'Sign up form');
       button(screen, 'Sign up').props.onPress();
-      assert.equal(signals.length, 1);
+      button(render(), 'Sign up').props.onPress();
+      assert.equal(signals.length, 1, 'Tapping the selected form does not restart the lookup');
       assert.equal(timers.size, 1);
       button(render(), 'Sign in').props.onPress();
       assert.equal(signals[0].aborted, true);
@@ -945,6 +950,14 @@ test('conversation deletion confirms on web and native, retains failures, and na
   assert.ok(focus.before.length < 100 && focus.after.length < 145);
   assert.equal(locatePassage(context, -1, 4), null);
   assert.equal(locatePassage(context, 99000, 4), null);
+  const walk = 'Speaker B: My team is going hiking this weekend. I can’t wait.\nSpeaker A: What are you looking forward to?\nSpeaker B: The view from the ridge.\nSpeaker A: You should bring a spare jacket.';
+  const around = locatePassage(walk, walk.indexOf('team'), 4);
+  assert.equal(around.before + around.match + around.after, walk.split('\n').slice(0, 3).join('\n'));
+  const long = 'Speaker A: ' + 'Another sentence. '.repeat(18) + '\n' + walk;
+  assert.equal(locatePassage(long, long.indexOf('team'), 4).before, 'Speaker B: My ');
+  assert.equal(around.start, walk.indexOf('team'));
+  const partial = 'Before '.repeat(24) + '\nSpeaker B: ' + 'x'.repeat(78) + 'team lunch.';
+  assert.equal(locatePassage(partial, partial.indexOf('team'), 4).before, 'Speaker B: ' + 'x'.repeat(78));
   const pages = transcriptPages(transcript);
   assert.equal(pages.join(''), transcript);
   assert.ok(pages.every(page => page.length <= 2400 && !/[\uD800-\uDBFF]$/.test(page)));
@@ -1793,6 +1806,22 @@ test('history pages retry, de-duplicate and never replace a newer refresh', asyn
   calls[3].resolve([row('b')]);
   await last;
   assert.equal(render().hasMore, false);
+});
+
+test('account exports distinguish completed receipts from retryable audio on old and current APIs', async () => {
+  const pending = { id: 'later', status: 'failed' };
+  const receipt = { id: 'finished', status: 'completed' };
+  for (const data of [
+    { pending_recordings: [pending, receipt] },
+    { pending_recordings: [pending], completed_upload_receipts: [receipt] },
+  ]) {
+    const client = load('api/client.ts', { '@/api/http': http, '@/storage/audioSource': {} }, undefined, {
+      fetch: async () => Response.json({ ...data, debriefs: [], settings: {}, profile: {} }),
+    });
+    const result = await client.exportAccountData('fixture');
+    assert.deepEqual(result.pendingRecordings, [pending]);
+    assert.deepEqual(result.completedUploadReceipts, [receipt]);
+  }
 });
 
 test('the iPhone walkthrough uses the active conversation and the actual Reflect client', async () => {

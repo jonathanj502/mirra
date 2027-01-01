@@ -1,6 +1,8 @@
 import json
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from datetime import datetime, timezone
+from threading import Barrier, Event
 from unittest.mock import MagicMock, patch
 
 import httpx
@@ -12,6 +14,8 @@ from app.auth import verify_token
 from app.dashboard import build_profile_summary, build_progress, conversation_item, fallback_reflection, talk_listen_percent
 from app.db import get_db
 from app.main import app
+from app.models.dashboard import ReflectRequest
+from app.pipeline import cancellation
 
 
 class _FrozenDatetime(datetime):
@@ -93,12 +97,19 @@ def reflection_api(monkeypatch):
                     "content": [{"type": "output_text", "text": "A focused reply.", "annotations": []}]}],
     })
     handler = MagicMock(return_value=response)
+    handler.send_attempt = MagicMock()
 
     def client(**kwargs):
         assert kwargs["api_key"] == "test-openai-key"
         assert kwargs["max_retries"] == 2
-        return OpenAI(**kwargs, http_client=httpx.Client(transport=httpx.MockTransport(handler)))
+        assert "http_client" in kwargs
+        return OpenAI(**kwargs)
 
+    def transport(**kwargs):
+        kwargs["event_hooks"]["request"].insert(0, handler.send_attempt)
+        return httpx.Client(transport=httpx.MockTransport(handler), **kwargs)
+
+    monkeypatch.setattr("app.pipeline.cancellation.DefaultHttpxClient", transport)
     monkeypatch.setattr("app.reflection.OpenAI", client)
     return handler
 
@@ -156,6 +167,8 @@ class _Db:
         self.rows = rows
         self.used = used
         self.settings_row = settings_row
+        self.auth = MagicMock()
+        self.auth.admin.get_user_by_id.return_value.user.id = "user-1"
 
     def table(self, name: str):
         return _Table(name, self.rows, self.used, self.settings_row)
@@ -369,6 +382,106 @@ def test_reflect_falls_back_when_openai_cannot_reply(reflection_api, failure):
     assert r.json()["used_model"] is False
     assert "9 questions" in r.json()["reply"]
     assert reflection_api.call_count == (3 if failure == "server_error" else 1)
+
+
+@pytest.mark.parametrize("route", ["/reflect", "/reflect/week/2026-07-06"])
+@pytest.mark.parametrize("missing", [True, False])
+def test_coaching_requires_a_current_account_even_for_a_valid_cached_session(route, missing, reflection_api):
+    from supabase_auth.errors import AuthApiError
+
+    db = _Db([ROW_1])
+    db.auth.admin.get_user_by_id.side_effect = (
+        AuthApiError("Account removed", 404, "user_not_found") if missing else RuntimeError("offline")
+    )
+    app.dependency_overrides[get_db] = lambda: db
+    app.dependency_overrides[verify_token] = lambda: "user-1"
+    reply = TestClient(app).post(route, json={"prompt": "What did I learn?"})
+    assert reply.status_code == (401 if missing else 503)
+    reflection_api.assert_not_called()
+    assert not cancellation._active
+
+
+@pytest.mark.parametrize("context", ["selected", "latest", "weekly"])
+def test_deleted_context_stops_reflect_retries_and_does_not_substitute_a_reply(context, reflection_api):
+    def first(_request):
+        cancellation.cancel_recording("user-1", ROW_1["id"])
+        return httpx.Response(503, headers={"Retry-After": "0.01"}, json={"error": {"message": "Unavailable"}})
+
+    reflection_api.side_effect = first
+    payload = {"prompt": "What did I learn?"}
+    if context == "selected":
+        payload["conversation_id"] = ROW_1["id"]
+    path = "/reflect/week/2026-07-06" if context == "weekly" else "/reflect"
+    with patch("app.dashboard.datetime", _FrozenDatetime):
+        reply = _client([ROW_1]).post(path, json=payload)
+    assert reply.status_code == 410
+    assert "reply" not in reply.json()
+    assert reflection_api.call_count == 1
+    # The first retry stops at the send hook. No further SDK backoff.
+    assert reflection_api.send_attempt.call_count == 2
+    assert not cancellation._active
+
+
+def test_deletion_during_latest_context_lookup_prevents_even_the_first_request(reflection_api):
+    def during_lookup(*_, **kwargs):
+        assert kwargs["include_transcript"] is False
+        cancellation.cancel_recording("user-1", ROW_1["id"])
+        return [ROW_1]
+
+    with patch("app.main._fetch_debrief_rows", side_effect=during_lookup):
+        result = _client([ROW_1]).post("/reflect", json={"prompt": "Practice with me."})
+    assert result.status_code == 410
+    reflection_api.assert_not_called()
+    assert not cancellation._active
+
+
+def test_unrelated_discard_during_latest_lookup_leaves_the_selected_context_available(reflection_api):
+    def during_lookup(*_, **kwargs):
+        cancellation.cancel_recording("user-1", ROW_2["id"])
+        return [ROW_1]
+
+    with patch("app.main._fetch_debrief_rows", side_effect=during_lookup):
+        result = _client([ROW_1]).post("/reflect", json={"prompt": "Practice with me."})
+    assert result.status_code == 200
+    assert result.json()["used_model"] is True
+    assert reflection_api.call_count == 1
+    assert not cancellation._active
+
+
+def test_deleting_an_account_stops_both_concurrent_chats_on_the_same_conversation(reflection_api):
+    from fastapi import HTTPException
+    from app.main import reflect
+
+    ready = Barrier(3, timeout=12)
+    finish = Event()
+
+    def send(_request):
+        ready.wait()
+        assert finish.wait(12)
+        return httpx.Response(503, headers={"Retry-After": "0.01"}, json={"error": {"message": "Retry"}})
+
+    def ask():
+        with pytest.raises(HTTPException) as gone:
+            reflect(ReflectRequest(prompt="Practice with me.", conversation_id=ROW_1["id"]), "user-1", _Db([ROW_1]))
+        return gone.value.status_code
+
+    reflection_api.side_effect = send
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        running = [pool.submit(ask) for _ in range(2)]
+        try:
+            ready.wait()
+            cancellation.cancel_recording("user-2", ROW_1["id"])
+            cancellation.cancel_recording("user-1", ROW_2["id"])
+            assert len(cancellation._active) == 2
+            assert not any(flag.is_set() for flag in cancellation._active)
+            with patch("app.main.recording_jobs.remove_user") as remove:
+                assert _client([]).delete("/account").status_code == 204
+                remove.assert_called_once_with("user-1")
+        finally:
+            finish.set()
+        assert [future.result() for future in running] == [410, 410]
+    assert reflection_api.call_count == 2
+    assert not cancellation._active
 
 
 def test_fallback_reflection_handles_empty_context():

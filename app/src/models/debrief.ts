@@ -126,6 +126,7 @@ export interface ProfileSummary {
 
 export interface AccountExport {
   pendingRecordings: Record<string, unknown>[];
+  completedUploadReceipts: Record<string, unknown>[];
   deletedConversationIds: string[];
   exportedAt: string;
   userId: string;

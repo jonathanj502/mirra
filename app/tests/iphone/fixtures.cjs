@@ -5,7 +5,8 @@ const AUTH = 'https://mirra-screen-auth.invalid';
 const MARKER = 'mirra-simulator-fixture-only';
 const day = 86400000;
 
-function fixtures(now) {
+function fixtures(now, clock = now) {
+  const historyTime = Math.min(now, clock);
   const user = {
     id: '00000000-0000-4000-8000-000000000010', email: 'alex@example.invalid',
     user_metadata: { username: 'Alex' }, app_metadata: { provider: 'email' },
@@ -15,10 +16,10 @@ function fixtures(now) {
     user, access_token: MARKER, refresh_token: MARKER, token_type: 'bearer',
     expires_in: 3600, expires_at: Math.floor(now / 1000) + 3600,
   };
-  const start = new Date(now);
+  const start = new Date(historyTime);
   start.setUTCHours(0, 0, 0, 0);
   start.setUTCDate(start.getUTCDate() - (start.getUTCDay() + 6) % 7);
-  const elapsed = now - start;
+  const elapsed = historyTime - start;
   const conversations = [
     {
       title: 'Coffee with a friend', minutes: 12, speaking: 5, questions: 4,
@@ -42,7 +43,7 @@ function fixtures(now) {
       transcript: 'Speaker B: My team is going hiking this weekend. I can’t wait.\nSpeaker A: What are you looking forward to?\nSpeaker B: The view from the ridge.\nSpeaker A: You should bring a spare jacket.',
     },
   ].map(({ title, minutes, speaking, questions, ...content }, index) => {
-    const created_at = new Date(now - Math.min(elapsed * (index + 0.5) / 3,
+    const created_at = new Date(historyTime - Math.min(elapsed * (index + 0.5) / 3,
       [60, 2 * 1440 + 45, 4 * 1440 + 127][index] * 60000)).toISOString();
     return {
       id: '00000000-0000-4000-8000-00000000000' + (index + 1),

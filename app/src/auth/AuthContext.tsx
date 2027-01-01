@@ -149,6 +149,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     let disposed = false;
     let checking = false;
     let retryMs = 60_000;
+    let removeMonitor: (() => void) | undefined;
     // getSession refreshes inside auth-js's 90 second expiry margin and
     // publishes TOKEN_REFRESHED. No periodic SDK timer is needed.
     const dueIn = () => expiresAt * 1000 - Date.now() - 60_000;
@@ -158,12 +159,59 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         timer = setTimeout(check, Math.min(Math.max(delay, 0), 2_147_000_000));
       }
     }
+    function stopWatching() {
+      const remove = removeMonitor;
+      removeMonitor = undefined;
+      remove?.();
+    }
+    function browserOffline() {
+      return Platform.OS === 'web' && typeof window !== 'undefined' && window.navigator?.onLine === false;
+    }
+    // No network observer on an idle signed-in screen. After a failed
+    // renewal, keep the backoff for service errors but stop the timeout
+    // completely when the OS confirms that there is no route.
+    function watchAfterFailure() {
+      if (disposed || !active || removeMonitor) return;
+      let down = browserOffline();
+      function resume() {
+        if (!active || disposed || removeMonitor !== remove) return;
+        stopWatching();
+        if (down) schedule(0);
+      }
+      let remove: () => void;
+      if (down) {
+        clearTimeout(timer);
+        remove = () => window.removeEventListener('online', resume);
+        removeMonitor = remove;
+        window.addEventListener('online', resume);
+      } else if (Platform.OS === 'ios') {
+        try {
+          const { observeIPhoneNetwork } = require('@/utils/iphoneNetwork') as typeof import('@/utils/iphoneNetwork');
+          const listener = observeIPhoneNetwork(state => {
+            if (!active || disposed || removeMonitor !== remove) return;
+            if (state.isConnected) resume();
+            else {
+              down = true;
+              clearTimeout(timer);
+            }
+          });
+          remove = () => listener.remove();
+          removeMonitor = remove;
+        } catch { /* Older builds keep the bounded backoff. */ }
+      }
+    }
     async function check() {
       if (!active || disposed || checking) return;
+      stopWatching();
+      // A long session or a clock adjustment can wake the timer too early.
+      if (dueIn() > 0) return schedule(dueIn());
+      if (browserOffline()) return watchAfterFailure();
       checking = true;
+      let failed = false;
       try {
         const { data, error } = await supabase.auth.getSession();
         if (disposed) return;
+        failed = !!error;
         if (!error && data.session?.expires_at && data.session.expires_at !== expiresAt &&
             data.session.user.id === sessionOwner) {
           // Another tab can refresh first. A storage hit does not always
@@ -172,20 +220,25 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
             ? data.session : current);
           return;
         }
-      } catch { /* Keep the cached account available offline. */ }
+      } catch { failed = true; } // Keep the cached account available offline.
       finally { checking = false; }
       schedule(retryMs);
+      if (failed) watchAfterFailure();
       retryMs = Math.min(300_000, retryMs * 2);
     }
     // Startup already called getSession, including for expired offline accounts.
     const delay = dueIn();
     schedule(delay > 0 ? delay : retryMs);
     const subscription = AppState.addEventListener('change', state => {
-      active = state === 'active';
+      const visible = state === 'active';
+      if (visible === active) return;
+      active = visible;
+      stopWatching();
       schedule(dueIn());
     });
     return () => {
       disposed = true;
+      stopWatching();
       clearTimeout(timer);
       subscription?.remove();
     };

@@ -147,20 +147,24 @@ jobs:
           retention-days: 7
   ios:
     runs-on: macos-26
-    timeout-minutes: 55
+    timeout-minutes: 90
     steps:
       - uses: actions/checkout@v4
         with:
           # On pull requests the checked-out merge has the reviewed head as
           # its second parent. Keep that commit available for the opt-in check.
           fetch-depth: 2
-      - name: Check for a requested simulator capture
+      - name: Check for requested iPhone validation
         id: screens
         env:
           SOURCE_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
         run: |
           if git log -1 --format=%B "$SOURCE_SHA" | grep -F '[ios-screens]' >/dev/null; then
             echo 'requested=true' >> "$GITHUB_OUTPUT"
+          fi
+          if git log -1 --format=%B "$SOURCE_SHA" | grep -F '[ios-device]' >/dev/null; then
+            echo 'device=true' >> "$GITHUB_OUTPUT"
+            echo 'MIRRA_IOS_BUNDLE_IDENTIFIER=org.example.mirra.validation' >> "$GITHUB_ENV"
           fi
       - uses: actions/setup-node@v4
         with:
@@ -171,7 +175,7 @@ jobs:
         working-directory: app
       - run: xcodebuild -workspace Mirra.xcworkspace -scheme Mirra -configuration Release -sdk iphonesimulator -destination 'generic/platform=iOS Simulator' -derivedDataPath build CODE_SIGNING_ALLOWED=NO build > build.log 2>&1 || { tail -100 build.log; exit 1; }
         working-directory: app/ios
-        env:
+        env: &ios_test_endpoints
           EXPO_PUBLIC_SUPABASE_URL: https://example.supabase.co
           EXPO_PUBLIC_SUPABASE_ANON_KEY: sb_publishable_XXXXXXXXXXXXXXXXXXXXXXXXXXXXXXX
           EXPO_PUBLIC_MIRRA_BACKEND_URL: https://api.mirra.app
@@ -185,6 +189,12 @@ jobs:
       - name: Inspect packaged permissions, privacy and iOS platform
         working-directory: app
         run: python3 scripts/check_iphone.py --simulator ios/build/Build/Products/Release-iphonesimulator/Mirra.app
+      - name: Verify unsigned arm64 iPhone Release compilation
+        if: steps.screens.outputs.device == 'true'
+        timeout-minutes: 45
+        working-directory: app
+        env: *ios_test_endpoints
+        run: bash tests/iphone/device.sh
       - uses: actions/upload-artifact@v4
         if: always()
         with:

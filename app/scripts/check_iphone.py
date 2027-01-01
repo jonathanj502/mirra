@@ -133,6 +133,7 @@ def verify(source, *, simulator, bundle_id, config, site):
         require(js and b'mirra-simulator-fixture-only' not in js, 'Missing app bundle or simulator data present.')
         if not simulator:
             require(bundle_id.lower() != 'com.mirra.app', 'This bundle ID belongs to another app.')
+            require(not bundle_id.lower().startswith('org.example.mirra.'), 'A test identifier cannot ship.')
             require(exists('_CodeSignature/CodeResources'), 'Missing code signature resources.')
             require(site.get('privacyApproved') is True, 'Privacy review is incomplete.')
             check_settings(js, site)

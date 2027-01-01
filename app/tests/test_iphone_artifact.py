@@ -120,6 +120,11 @@ class BundleTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'another app'):
             self.check(self.build())
 
+    def test_reject_the_unsigned_build_identifier_even_with_signature_resources(self):
+        self.info['CFBundleIdentifier'] = self.identifier = 'org.example.mirra.validation'
+        with self.assertRaisesRegex(ValueError, 'test identifier'):
+            self.check(self.build())
+
     def test_ambiguous_archive_and_simulator_bypass(self):
         ipa = self.build()
         with self.assertRaisesRegex(ValueError, 'simulator'):

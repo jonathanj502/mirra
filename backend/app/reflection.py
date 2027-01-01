@@ -1,10 +1,12 @@
 from __future__ import annotations
 
+from threading import Event
 from typing import Any
 
 from openai import OpenAI, OpenAIError
 
 from app.config import settings
+from app.pipeline.cancellation import check_cancelled, request_options
 from app.coaching_goals import goal_instructions
 from app.models.settings import CoachingGoal
 from app.dashboard import talk_listen_percent, title_for
@@ -117,6 +119,7 @@ def generate_reflection(
     include_transcript: bool = False,
     coaching_goal: CoachingGoal = "general",
     week: ProgressWeek | None = None,
+    *, cancelled: Event | None = None,
 ) -> str | None:
     if not settings.openai_api_key:
         return None
@@ -131,7 +134,7 @@ def generate_reflection(
         week=week,
     )
     try:
-        with OpenAI(api_key=settings.openai_api_key, timeout=30.0, max_retries=2) as client:
+        with OpenAI(api_key=settings.openai_api_key, timeout=30.0, max_retries=2, **request_options(cancelled)) as client:
             response = client.responses.create(
                 model=settings.openai_reflect_model,
                 input=messages,
@@ -140,4 +143,5 @@ def generate_reflection(
             )
         return (response.output_text.strip() or None) if response.status == "completed" else None
     except OpenAIError:
+        check_cancelled(cancelled)
         return None
