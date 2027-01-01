@@ -1,5 +1,4 @@
 import 'react-native-url-polyfill/auto';
-import { Platform } from 'react-native';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { createClient } from '@supabase/supabase-js';
 import { env, isSupabaseConfigured } from '@/config/env';
@@ -44,8 +43,9 @@ export const supabase = createClient(
     auth: {
       storage: AsyncStorage,
       storageKey: authStorageKey,
-      // AuthProvider schedules native renewal near expiry while visible.
-      autoRefreshToken: Platform.OS === 'web',
+      // AuthProvider schedules one renewal near expiry while visible. Avoid
+      // the SDK's 30-second interval on native devices and in mobile Safari.
+      autoRefreshToken: false,
       persistSession: true,
       flowType: 'pkce',
       detectSessionInUrl: false,

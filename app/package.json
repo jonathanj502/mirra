@@ -1,7 +1,7 @@
 {
   "name": "mirra-app",
   "version": "1.0.0",
-  "main": "expo-router/entry",
+  "main": "entry.js",
   "scripts": {
     "postinstall": "node scripts/ios-audio.cjs",
     "start": "expo start",

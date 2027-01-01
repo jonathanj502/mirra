@@ -297,15 +297,17 @@ export function HomeScreen() {
       {/* Recent */}
       <View style={styles.recentSection}>
         <View style={styles.recentHead}>
-          <Eyebrow>Recent conversations</Eyebrow>
-          <Body accessibilityLiveRegion="polite" style={styles.recentCount}>
-            {loading ? 'Loading' : error ? 'Unavailable' : `${listItems.length}${hasMore ? "+" : ""} saved`}
-          </Body>
+          <View style={{ gap: 3, maxWidth: '100%' }}>
+            <Eyebrow>Recent conversations</Eyebrow>
+            <Body accessibilityLiveRegion="polite" style={styles.recentCount}>
+              {loading ? 'Loading' : error ? 'Unavailable' : `${listItems.length}${hasMore ? "+" : ""} saved`}
+            </Body>
+          </View>
+          <Pressable accessibilityRole="button" onPress={() => router.navigate('/insights')} style={styles.byWeek}>
+            <Body style={{ color: colors.terracotta }}>By week</Body><Icon.chevron color={colors.terracotta} />
+          </Pressable>
         </View>
-        <Pressable accessibilityRole="button" onPress={() => router.navigate('/insights')} style={styles.byWeek}>
-          <Body style={{ color: colors.terracotta }}>By week</Body><Icon.chevron color={colors.terracotta} />
-        </Pressable>
-        <View style={{ marginTop: 6 }}>
+        <View>
           {error ? (
             <View>
               <Body accessibilityRole="alert" style={styles.pendingHint}>{error} You can still record offline.</Body>
@@ -362,9 +364,9 @@ const styles = StyleSheet.create({
   stopIcon: { zIndex: 2, width: 42, height: 42, borderRadius: 12, backgroundColor: '#fff' },
   detailHint: { fontSize: 12, lineHeight: 18, color: colors.ink2, textAlign: 'center', maxWidth: 280 },
   heroHint: { marginTop: 18, textAlign: 'center', paddingHorizontal: 24, fontSize: 12.5, color: colors.muted, letterSpacing: 0.7, textTransform: 'uppercase', fontFamily: fonts.bodyMedium },
-  recentSection: { paddingHorizontal: 24, paddingTop: 20 },
-  byWeek: { flexDirection: 'row', alignItems: 'center', alignSelf: 'flex-start', gap: 6, minHeight: 44 },
-  recentHead: { flexWrap: 'wrap', flexDirection: 'row', alignItems: 'baseline', justifyContent: 'space-between', marginBottom: 4 },
+  recentSection: { paddingHorizontal: 24, paddingTop: 2 },
+  byWeek: { flexDirection: 'row', alignItems: 'center', gap: 6, minHeight: 44 },
+  recentHead: { flexWrap: 'wrap', flexDirection: 'row', columnGap: 10, alignItems: 'center', justifyContent: 'space-between', marginBottom: 4 },
   recentCount: { fontSize: 11.5, color: colors.muted },
   recentRow: { flexDirection: 'row', alignItems: 'center', gap: 12, paddingVertical: 14 },
   rowBorder: { borderBottomWidth: 1, borderBottomColor: colors.hairline2 },

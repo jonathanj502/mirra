@@ -31,7 +31,7 @@ final class Capture: XCTestCase {
         continueAfterFailure = false
         app.launchArguments = ["-AppleLanguages", "(en)", "-AppleLocale", "en_US"]
         app.launch()
-        find("Continue without AI").tap()
+        find("I understand and allow AI").tap()
         find("Open latest debrief")
         app.terminate()
         app.launch()
@@ -43,6 +43,14 @@ final class Capture: XCTestCase {
         find("One thing to try")
         save("02-Debrief")
 
+        find("Reflect with Mirra", contains: true).tap()
+        find("Help me practice a follow-up")
+        find("Coffee with a friend")
+        save("06-Reflect")
+        find("Help me practice a follow-up").tap()
+        find("Stay with that moment", contains: true)
+        save("QA-ExampleReply")
+        find("Back").tap()
         find("Go back").tap()
         find("Search conversations").tap()
         let field = app.textFields.firstMatch
@@ -51,7 +59,7 @@ final class Capture: XCTestCase {
         field.typeText("team\n")
         find("3 matches")
         save("03-Search")
-        find("Coffee with a friend", contains: true).tap()
+        find("A walk with Maya", contains: true).tap()
         find("Read in context")
         save("04-Passage")
         find("Read in context").tap()

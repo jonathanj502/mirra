@@ -5,9 +5,10 @@ import * as QueryParams from 'expo-auth-session/build/QueryParams';
 import * as WebBrowser from 'expo-web-browser';
 import { Session, User } from '@supabase/supabase-js';
 import AsyncStorage from '@react-native-async-storage/async-storage';
-import { resumeDeletedAccountCleanup } from '@/storage/deletedAccount';
+import { deletedInThisSession, resumeDeletedAccountCleanup, watchAccountRemoval } from '@/storage/deletedAccount';
 import { iosRelease } from '@/config/distribution';
 import { requirePkce } from '@/api/pkce';
+import { clearWebCallback, takeWebCallback } from '@/auth/webCallback';
 import { isEmail, usernameSignIn } from '@/api/auth';
 import { authStorageKey, supabase } from '@/api/supabase';
 
@@ -50,20 +51,9 @@ export async function createSessionFromUrl(url: string | null) {
   if (target.protocol !== expected.protocol || target.host !== expected.host ||
       target.pathname.replace(/\/$/, '') !== expected.pathname.replace(/\/$/, '')) return;
   const { params, errorCode } = QueryParams.getQueryParams(url);
-  if (Platform.OS === 'web' && typeof window !== 'undefined' &&
-      (params.access_token || params.refresh_token || params.code || params.error || errorCode)) {
-    const cleanUrl = new URL(window.location.href);
-    const hash = new URLSearchParams(cleanUrl.hash.slice(1));
-    for (const key of ['access_token', 'refresh_token', 'provider_token', 'provider_refresh_token',
-      'expires_at', 'expires_in', 'token_type', 'code', 'type', 'error', 'error_code', 'error_description', 'errorCode', 'sb']) {
-      cleanUrl.searchParams.delete(key);
-      hash.delete(key);
-    }
-    cleanUrl.hash = hash.toString();
-    window.history.replaceState(window.history.state, '', cleanUrl.toString());
-  }
+  if (Platform.OS === 'web') clearWebCallback();
   if (params.error === 'access_denied') throw new Error('Sign-in was cancelled.');
-  if (errorCode || params.error) throw new Error('This link expired or is invalid. Request a fresh email and try again.');
+  if (errorCode != null || 'error' in params || 'error_code' in params) throw new Error('This link expired or is invalid. Request a fresh email and try again.');
   if (!params.code && !params.access_token && !params.refresh_token) return;
 
   // Never adopt bearer credentials from a deep link. Only the originating
@@ -74,8 +64,11 @@ export async function createSessionFromUrl(url: string | null) {
   pendingCode = code;
   try {
     const { error } = await supabase.auth.exchangeCodeForSession(code);
-    if (error) throw new Error('Open the latest link on the device that requested it. If you confirmed your email elsewhere, sign in with your password.');
+    if (error) throw error;
     lastExchangedCode = code;
+  } catch {
+    // The SDK removes the proof key even when the network fails.
+    throw new Error('Check your connection and request a new link on this device. If your email is already verified, sign in with your password.');
   } finally {
     pendingCode = undefined;
   }
@@ -91,6 +84,15 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
 
   useEffect(() => {
     let mounted = true;
+    const web = Platform.OS === 'web' && typeof window !== 'undefined';
+    const unwatch = web ? watchAccountRemoval(authStorageKey, owner => {
+      setRecoveryOwner(current => current === owner ? null : current);
+      setSession(current => current?.user.id === owner ? null : current);
+    }, owner => {
+      setRecoveryOwner(current => current === owner ? current : null);
+      setSession(current => current?.user.id === owner ? current : null);
+    }) : undefined;
+    const retired = (value: Session | null) => web && value?.user?.id && deletedInThisSession(value.user.id);
     void resumeDeletedAccountCleanup().catch(() => {});
     AsyncStorage.getItem(recoveryKey).catch(() => null).then(owner => {
       if (mounted) setRecoveryOwner(current => current === undefined ? owner : current);
@@ -101,7 +103,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     AsyncStorage.getItem(authStorageKey).then(raw => {
       if (!mounted || authChanged || !raw) return;
       const cached = JSON.parse(raw) as Session;
-      if (cached.user?.id && cached.access_token && cached.refresh_token) setSession(cached);
+      if (cached.user?.id && cached.access_token && cached.refresh_token && !retired(cached)) setSession(cached);
     }).catch(() => {}).finally(() => {
       if (mounted) setInitializing(false);
     });
@@ -109,13 +111,13 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       if (!mounted) return;
       if (!error && !authChanged) {
         authChanged = true;
-        setSession(data.session);
+        setSession(retired(data.session) ? null : data.session);
       }
       setInitializing(false);
     }).catch(() => { if (mounted) setInitializing(false); });
 
     const { data } = supabase.auth.onAuthStateChange((event, nextSession) => {
-      if (!mounted || (event === 'INITIAL_SESSION' && !nextSession)) return;
+      if (!mounted || retired(nextSession) || (event === 'INITIAL_SESSION' && !nextSession)) return;
       authChanged = true;
       if (nextSession) setAuthError(null);
       if (event === 'PASSWORD_RECOVERY' && nextSession) {
@@ -133,20 +135,22 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
 
     return () => {
       mounted = false;
+      unwatch?.();
       data.subscription.unsubscribe();
     };
   }, []);
 
   const expiresAt = session?.expires_at;
+  const sessionOwner = session?.user.id;
   useEffect(() => {
-    if (Platform.OS === 'web' || !expiresAt) return;
+    if (!expiresAt || !sessionOwner) return;
     let timer: ReturnType<typeof setTimeout> | undefined;
     let active = !AppState.currentState || AppState.currentState === 'active';
     let disposed = false;
     let checking = false;
     let retryMs = 60_000;
     // getSession refreshes inside auth-js's 90 second expiry margin and
-    // publishes TOKEN_REFRESHED. There is no periodic SDK timer on native.
+    // publishes TOKEN_REFRESHED. No periodic SDK timer is needed.
     const dueIn = () => expiresAt * 1000 - Date.now() - 60_000;
     function schedule(delay: number) {
       clearTimeout(timer);
@@ -159,7 +163,15 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       checking = true;
       try {
         const { data, error } = await supabase.auth.getSession();
-        if (!error && data.session?.expires_at && data.session.expires_at !== expiresAt) return;
+        if (disposed) return;
+        if (!error && data.session?.expires_at && data.session.expires_at !== expiresAt &&
+            data.session.user.id === sessionOwner) {
+          // Another tab can refresh first. A storage hit does not always
+          // emit TOKEN_REFRESHED. Never overwrite a newer login or sign-out.
+          setSession(current => current?.user.id === sessionOwner && current.expires_at === expiresAt
+            ? data.session : current);
+          return;
+        }
       } catch { /* Keep the cached account available offline. */ }
       finally { checking = false; }
       schedule(retryMs);
@@ -175,13 +187,15 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     return () => {
       disposed = true;
       clearTimeout(timer);
-      subscription.remove();
+      subscription?.remove();
     };
-  }, [expiresAt, session?.user.id]);
+  }, [expiresAt, sessionOwner]);
 
   useEffect(() => {
     const onError = (error: unknown) => setAuthError(error instanceof Error ? error.message : 'Could not complete sign-in. Please try again.');
-    Linking.getInitialURL().then(createSessionFromUrl).catch(onError);
+    const webCallback = Platform.OS === 'web' ? takeWebCallback() : null;
+    if (webCallback) void createSessionFromUrl(webCallback).catch(onError);
+    else Linking.getInitialURL().then(createSessionFromUrl).catch(onError);
     const sub = Linking.addEventListener('url', ({ url }) => { void createSessionFromUrl(url).catch(onError); });
     return () => sub.remove();
   }, []);

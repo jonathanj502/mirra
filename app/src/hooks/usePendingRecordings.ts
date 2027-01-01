@@ -7,6 +7,7 @@ import { useAuth } from '@/auth/AuthContext';
 import { MAX_RECORDING_SECONDS } from '@/config/recording';
 import { hasAIConsent, onAIConsentChange, requestAIConsent } from '@/privacy/aiConsent';
 import { DebriefCard } from '@/models/debrief';
+import { cleanDeletedAccount, deletedInThisSession } from '@/storage/deletedAccount';
 import {
   PendingRecording, listPendingRecordings, savePendingRecording, markRecording,
   readPendingAudio, releasePendingAudio, removePendingRecording,
@@ -384,10 +385,19 @@ export function usePendingRecordings() {
 
   async function enqueue(recording: PendingRecording) {
     // Keep the queue visible while an earlier upload is finishing.
+    if (Platform.OS === 'web' && deletedInThisSession(recording.userId)) return;
     if (closingOwners.current.has(recording.userId)) throw new Error('Account deletion is in progress.');
     const write = savePendingRecording(recording);
     saving.current.set(write, recording.userId);
     const saved = await write.finally(() => saving.current.delete(write));
+    if (Platform.OS === 'web' && deletedInThisSession(recording.userId)) {
+      // Re-establish the durable cleanup marker if a late write survives
+      // the original deletion pass and storage is temporarily unavailable.
+      if (!await cleanDeletedAccount(recording.userId)) {
+        setError('Local cleanup is incomplete. Reopen Mirra to retry.');
+      }
+      return;
+    }
     if (closingOwners.current.has(recording.userId)) return;
     if (!blocked.current.has(saved.id)) setPending(items => [...items.filter(item => item.id !== saved.id), saved]);
     wake.current();

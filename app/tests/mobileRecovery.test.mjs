@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import React from 'react';
+import fixture from './iphone/fixtures.cjs';
 import ts from 'typescript';
 
 // Run the actual TS hooks with controlled native/network boundaries; no microphone or account is used.
@@ -12,6 +13,7 @@ function load(file, dependencies, window, globals = {}) {
   } });
   const module = { exports: {} };
   const require = (name) => {
+    if (name === '@/auth/webCallback') return load('auth/webCallback.ts', {}, window);
     if (name === '@/storage/deletedAccount') {
       return dependencies[name] ?? { resumeDeletedAccountCleanup: async () => {} };
     }
@@ -60,6 +62,122 @@ const confirmation = { confirmAction: async () => true };
 const auth = { useAuth: () => ({ accessToken: 'test-token', user: { id: 'test-user' } }) };
 const http = load('api/http.ts', { '@/config/env': { env: { backendUrl: 'http://test.invalid' } } });
 const flush = () => new Promise(resolve => setImmediate(resolve));
+
+test('cross-tab logout keeps offline recordings, but deletion catches racing writes and retries failed cleanup', async () => {
+  const owner = '00000000-0000-4000-8000-000000000001';
+  const marker = '@mirra/deleted-owner/' + owner;
+  const values = new Map();
+  const storage = {
+    async setItem(k, value) { values.set(k, value); },
+    async removeItem(k) { values.delete(k); },
+    async getAllKeys() { return [...values.keys()]; },
+  };
+  let changed, restored;
+  const web = {
+    localStorage: { getItem: key => values.get(key) ?? null },
+    addEventListener(type, listener) {
+      if (type === 'storage') changed = listener;
+      else { assert.equal(type, 'pageshow'); restored = listener; }
+    },
+    removeEventListener(type, listener) {
+      if (type === 'storage') { assert.equal(listener, changed); changed = null; }
+      else { assert.equal(listener, restored); restored = null; }
+    },
+  };
+  const forgotten = [];
+  let purges = 0;
+  let fail = false;
+  let finish;
+  const disk = {
+    async clearPendingRecordings(userId) {
+      assert.equal(userId, owner);
+      purges++;
+      if (fail) throw new Error('storage unavailable');
+    },
+    savePendingRecording: row => new Promise(resolve => { finish = () => resolve(row); }),
+  };
+  const cleanup = load('storage/deletedAccount.ts', {
+    '@react-native-async-storage/async-storage': storage,
+    '@/privacy/aiConsent': privacy, '@/storage/pendingRecordings': disk,
+  }, web);
+  const retained = [];
+  const unsubscribe = cleanup.watchAccountRemoval('session', id => forgotten.push(id), id => retained.push(id));
+  const event = { storageArea: web.localStorage, key: 'session', oldValue: JSON.stringify({ user: { id: owner } }), newValue: null };
+  changed(event);
+  assert.deepEqual(forgotten, [owner]);
+  assert.equal(cleanup.deletedInThisSession(owner), false);
+  assert.equal(purges, 0, 'Ordinary logout keeps pending audio');
+  values.set('session', event.oldValue);
+  changed(event);
+  assert.equal(forgotten.length, 1, 'A later login wins over the old storage event');
+  restored({ persisted: false });
+  assert.deepEqual(retained, [], 'An ordinary page load does not read the session again');
+  restored({ persisted: true });
+  const another = '00000000-0000-4000-8000-000000000002';
+  values.set('session', JSON.stringify({ user: { id: another } }));
+  restored({ persisted: true });
+  values.delete('session');
+  restored({ persisted: true });
+  values.set('session', 'broken');
+  restored({ persisted: true });
+  changed({ storageArea: web.localStorage, key: null });
+  assert.deepEqual(retained, [owner, another, null, null, null]);
+  assert.equal(purges, 0);
+  values.set('session', event.oldValue);
+
+  const state = hooks();
+  const { usePendingRecordings } = load('hooks/usePendingRecordings.ts', {
+    react: state.react, 'react-native': { Platform: { OS: 'web' } },
+    '@/auth/AuthContext': { useAuth: () => ({ user: { id: owner } }) },
+    '@/api/client': {}, '@/api/http': http, '@/api/supabase': {},
+    '@/storage/pendingRecordings': disk, '@/storage/deletedAccount': cleanup, '@/privacy/aiConsent': privacy,
+  }, web);
+  const queue = state.render(usePendingRecordings);
+  const pending = queue.enqueue({ id: 'finishing', userId: owner });
+  const deleted = { storageArea: web.localStorage, key: marker, newValue: '1' };
+  changed(deleted);
+  changed(deleted);
+  await flush();
+  assert.equal(purges, 1, 'Only the first deletion signal sweeps this tab');
+  assert.equal(cleanup.deletedInThisSession(owner), true);
+  assert.equal(cleanup.deletedInThisSession('someone-else'), false);
+  fail = true;
+  finish();
+  await pending;
+  assert.equal(purges, 2);
+  assert.equal(values.get(marker), '1');
+  await queue.enqueue({ id: 'too-late', userId: owner });
+  fail = false;
+  await cleanup.resumeDeletedAccountCleanup();
+  assert.equal(values.has(marker), false);
+  assert.equal(purges, 3);
+  restored({ persisted: true });
+  assert.equal(retained.at(-1), null, 'Deleted profiles cannot be restored from stale session storage');
+  unsubscribe();
+  assert.equal(changed, null);
+  assert.equal(restored, null);
+});
+
+test('search snippets show a complete line without clipped speaker labels and preserve the exact match', () => {
+  const { memoryExcerpt } = load('utils/memoryExcerpt.ts', {});
+  function excerpt(text, term, passage = 90) {
+    return memoryExcerpt({ excerpt: text, match_start: Array.from(text.split(term)[0]).length,
+      match_length: Array.from(term).length, passage });
+  }
+  assert.deepEqual(excerpt('Speaker B: The team saved me a seat.', 'team'),
+    { before: 'The ', match: 'team', after: ' saved me a seat.' });
+  assert.deepEqual(excerpt('A: Hi.\nSpeaker part2_B: 🌿 team lunch\nSpeaker A: Nice', 'team'),
+    { before: '🌿 ', match: 'team', after: ' lunch' });
+  assert.equal(excerpt('aker A: My team', 'team').before, '…My ');
+  assert.equal(excerpt('Speaker B: Welcome', 'Speaker').match, 'Speaker');
+  assert.deepEqual(excerpt('Speaker part1_B: Welcome', 'part1_B'),
+    { before: 'Speaker ', match: 'part1_B', after: ': Welcome' });
+  assert.equal(excerpt('B: My team', 'team').before, '…My ');
+  assert.equal(excerpt('part1_A: Our team', 'team').before, '…Our ');
+  assert.equal(excerpt('My team worked all day', 'team', 3).before, 'My ');
+  assert.equal(excerpt('Weekly team check-in', 'team', null).before, 'Weekly ');
+  assert.deepEqual(excerpt('100%_C++', '100%_C++', 0), { before: '', match: '100%_C++', after: '' });
+});
 
 test('the iPhone sign-in screen stays idle, and leaving sign-up cancels its lookup and timeout', async () => {
   for (const mode of ['ios', 'reset', 'other']) {
@@ -116,6 +234,26 @@ test('the iPhone sign-in screen stays idle, and leaving sign-up cancels its look
   }
 });
 
+test('the web entry removes the callback before the router and consumes it only once', () => {
+  const first = 'https://example.invalid/?code=example&tab=a#details';
+  const location = { href: first };
+  const window = { location, history: { state: { key: 1 },
+    replaceState(s, _, href) { assert.equal(s.key, 1); location.href = href; },
+  } };
+  const { clearWebCallback, takeWebCallback } = load('auth/webCallback.ts', {}, window, { document: {} });
+  assert.equal(location.href, 'https://example.invalid/?tab=a#details');
+  assert.equal(takeWebCallback(), first);
+  assert.equal(takeWebCallback(), null);
+  assert.equal(clearWebCallback(), null);
+  location.href = 'https://example.invalid/?type=planning#notes';
+  assert.equal(clearWebCallback(), null);
+  location.href = 'https://example.invalid/conversation?code=other';
+  assert.equal(clearWebCallback(), null);
+  location.href = 'https://example.invalid/?type=recovery#refresh_token=token&access_token=expired&status=ok';
+  assert.ok(clearWebCallback());
+  assert.equal(location.href, 'https://example.invalid/#status=ok');
+});
+
 test('OAuth callback removes credentials before session setup, preserves unrelated URL state, and cleans failed callbacks', async () => {
   const window = { location: { href: '', origin: 'http://localhost:8081' }, history: { state: { key: 'router' },
     replaceState(state, _, url) { assert.equal(state.key, 'router'); window.location.href = url; },
@@ -139,6 +277,7 @@ test('OAuth callback removes credentials before session setup, preserves unrelat
       },
       async exchangeCodeForSession(code) {
         exchanges++;
+        if (code === 'unavailable') throw new Error('untrusted service response');
         assert.equal(code, 'test-code');
         assert.equal(new URL(window.location.href).searchParams.has('code'), false);
         return { error: null };
@@ -161,6 +300,16 @@ test('OAuth callback removes credentials before session setup, preserves unrelat
   window.location.href = callback + '&error=expired';
   await assert.rejects(createSessionFromUrl(window.location.href), /expired/);
   assert.doesNotMatch(window.location.href, /test-access|test-refresh|test-provider/);
+  window.location.href = 'http://localhost:8081/#error=access_denied&error_code=cancelled';
+  await assert.rejects(createSessionFromUrl(window.location.href), /cancelled/);
+  assert.equal(window.location.href, 'http://localhost:8081/');
+  window.location.href += '?error=';
+  await assert.rejects(createSessionFromUrl(window.location.href), /expired/);
+  assert.equal(window.location.href, 'http://localhost:8081/');
+  window.location.href += '?code=unavailable';
+  await assert.rejects(createSessionFromUrl(window.location.href), /connection and request a new link/);
+  assert.equal(window.location.href, 'http://localhost:8081/');
+  assert.equal(exchanges, 2);
 });
 
 test('recording saves before upload, allows another offline clip, and retains the original if storage fails', async () => {
@@ -1644,6 +1793,19 @@ test('history pages retry, de-duplicate and never replace a newer refresh', asyn
   calls[3].resolve([row('b')]);
   await last;
   assert.equal(render().hasMore, false);
+});
+
+test('the iPhone walkthrough uses the active conversation and the actual Reflect client', async () => {
+  const { respond } = fixture.fixtures(Date.parse('2027-01-04T21:00:00Z'));
+  const history = await (await respond(fixture.API + '/debriefs')).json();
+  const { STARTER_PROMPTS } = load('data/reflect.ts', {});
+  const client = load('api/client.ts', {
+    '@/api/http': { ...http, endpoint: path => fixture.API + path }, '@/storage/audioSource': {},
+  }, undefined, { fetch: respond });
+  const prompt = STARTER_PROMPTS.find(value => value === 'Help me practice a follow-up');
+  const reply = await client.sendReflection('fixture', { conversationId: history[0].id, prompt, messages: [] });
+  assert.match(reply.reply, /Stay with that moment/);
+  await assert.rejects(client.sendReflection('fixture', { conversationId: history[1].id, prompt, messages: [] }));
 });
 
 test('weekly coaching fails safely on older servers and never retries against the latest debrief', async () => {

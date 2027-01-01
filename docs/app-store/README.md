@@ -8,7 +8,7 @@
 | [review-notes.txt](review-notes.txt) | Reviewer walkthrough. Supply working sign-in credentials privately in App Store Connect. |
 | [verification.md](verification.md) | Local checks, code review findings and limits |
 | [privacy.md](privacy.md) | Proposed data categories, processor and retention checks |
-| [screenshots.md](screenshots.md) | Five fictional browser compositions and instructions for replacing them with native iPhone screenshots |
+| [screenshots.md](screenshots.md) | Native iPhone screenshot workflow, six product views and separate browser references |
 | [device-checks.md](device-checks.md) | Release verification and iPhone energy measurements |
 | [capture-iphone.sh](capture-iphone.sh) | Interactive native screenshot capture on macOS |
 | [render-review.yaml](render-review.yaml) | Proposed paid API infrastructure for planning only. No credentials. Review the disk constraint below before provisioning. |
@@ -44,6 +44,8 @@ node --test ../website/*.test.mjs
 npm run check:store
 npm run export:ios:production
 ```
+
+The [Expo Router entry](https://docs.expo.dev/router/installation/#custom-entry-point-to-initialize-and-load-side-effects) in `app/entry.js` removes sensitive callback fields before the web router starts. The web client uses its origin root for redirects. Host it at `/` and authorize the exact redirect origin. The separate static policy site can use a subpath. Native recovery uses `mirra://auth`.
 
 The store check verifies the app’s public signup settings, compares the API’s Supabase project fingerprint with the client configuration and checks the published five-debrief allowance. It fails until release values, service status, public documents and identity are resolved. It performs read-only public requests. A passing export is a JavaScript and asset check only. The production EAS pre-install hook also checks deployment consistency. Use public HTTPS test services for Release simulator builds. After separate authorization, a Mac engineer can generate the native project in a clean checkout using `npx expo prebuild --platform ios`, open `ios/Mirra.xcworkspace`, select the owned signing team, build Release and validate an archive in Organizer. The managed alternative after authorization is `eas build --platform ios --profile production`. This uploads source to Expo and may incur costs. Neither route was submitted here.
 

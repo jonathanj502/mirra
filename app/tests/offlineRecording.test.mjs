@@ -14,6 +14,7 @@ function load(file, dependencies, globals = {}) {
   const module = { exports: {} };
   new Function('require', 'module', 'exports', ...Object.keys(globals), outputText)(name => {
     if (name === '@/privacy/aiConsent') return { onAIConsentChange: () => () => {}, ...dependencies[name] };
+    if (name === '@/auth/webCallback') return load('auth/webCallback.ts', {});
     if (name === '@/storage/deletedAccount') {
       return dependencies[name] ?? { resumeDeletedAccountCleanup: async () => {} };
     }
@@ -911,7 +912,7 @@ test('locking during a transfer aborts polling, defers new work and resumes the 
   } finally { queue.unmount(); }
 });
 
-test('native auth schedules one near-expiry check, none when locked, and renews after unlock', async () => {
+for (const platform of ['ios', 'web']) test(platform + ' auth schedules one near-expiry check, none when hidden, and renews on return', async () => {
   const state = hooks();
   let now = 1_000_000;
   const timers = new Map();
@@ -920,7 +921,7 @@ test('native auth schedules one near-expiry check, none when locked, and renews 
   let reads = 0;
   const session = { user: { id: 'owner' }, access_token: 'sample', refresh_token: 'fixture', expires_at: 4600 };
   const { AuthProvider } = load('auth/AuthContext.tsx', {
-    react: state.react, 'react-native': { Platform: { OS: 'ios' }, AppState: {
+    react: state.react, 'react-native': { Platform: { OS: platform }, AppState: {
       currentState: 'active', addEventListener(_, fn) { visibility = fn; return { remove() {} }; },
     }, Linking: { getInitialURL: async () => null, addEventListener: () => ({ remove() {} }) } },
     '@react-native-async-storage/async-storage': { getItem: async () => null, removeItem: async () => {} },
@@ -930,7 +931,8 @@ test('native auth schedules one near-expiry check, none when locked, and renews 
         reads++;
         if (reads === 1) return { data: { session } };
         const fresh = { ...session, access_token: 'fresh', expires_at: now / 1000 + 3600 };
-        changed('TOKEN_REFRESHED', fresh);
+        // In a browser another tab may have already exchanged the token.
+        if (platform !== 'web') changed('TOKEN_REFRESHED', fresh);
         return { data: { session: fresh } };
       },
       onAuthStateChange(fn) { changed = fn; return { data: { subscription: { unsubscribe() {} } } }; },

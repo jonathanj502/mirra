@@ -17,7 +17,16 @@ test('the native captures use only fictional history and a valid passage offset'
     const hit = results.items[0];
     const detail = await (await respond(fixture.API + '/debriefs/' + hit.id)).json();
     assert.equal(detail.transcript.slice(hit.passage, hit.passage + hit.match_length), 'team');
+    const reply = await respond(fixture.API + '/reflect', {
+      method: 'POST', body: JSON.stringify({ conversation_id: detail.id, prompt: 'Help me practice a follow-up' }),
+    });
+    assert.match((await reply.json()).reply, /saved a seat/);
+    assert.equal((await respond(fixture.API + '/reflect', { method: 'POST', body: '{}' })).status, 400);
     const { weeks: [week] } = await (await respond(fixture.API + '/analytics/progress')).json();
+    assert.equal(week.talk_listen_percent, 42);
+    assert.equal(week.average_questions, 4.3);
+    assert.deepEqual(week.wins, history.map(item => item.observation));
+    assert.deepEqual(week.nudges, history.map(item => item.pattern_to_reduce));
     assert.equal(week.daily_minutes.length, 7);
     assert.equal(week.daily_minutes.reduce((a, b) => a + b), week.total_minutes);
     assert.equal(week.daily_questions.reduce((a, b) => a + b), week.total_questions);
@@ -31,5 +40,9 @@ test('simulator data cannot be used as a production bundle or send uploads', asy
     assert.equal((await respond(url, { method })).status, 503);
   }
   assert.throws(() => validators.verifyBundle(Buffer.from(fixture.MARKER), {}), /Simulator fixtures/);
-  assert.equal(JSON.parse(readFileSync(new URL('../package.json', import.meta.url))).main, 'expo-router/entry');
+  assert.equal(JSON.parse(readFileSync(new URL('../package.json', import.meta.url))).main, 'entry.js');
+  const entry = readFileSync(new URL('../entry.js', import.meta.url), 'utf8');
+  assert.deepEqual(entry.split(/\r?\n/).filter(line => line && !line.startsWith('//')), [
+    "import './src/auth/webCallback';", "import 'expo-router/entry';",
+  ]);
 });

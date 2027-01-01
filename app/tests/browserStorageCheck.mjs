@@ -26,6 +26,14 @@ document.querySelector('#save').onclick = run(async () => {
   }
   const saved = await storage.listPendingRecordings('test-owner');
   await storage.markRecording(saved[0], 'rejected');
+  const collision = { ...saved[0], userId: 'other-owner', audio: { ...saved[0].audio, uri: URL.createObjectURL(new Blob(['different'])) } };
+  try {
+    let blocked = false;
+    try { await storage.savePendingRecording(collision); } catch { blocked = true; }
+    assert(blocked, 'A second account overwrote the saved recording');
+    await storage.removePendingRecording(collision);
+    assert((await storage.listPendingRecordings('test-owner')).length === 2, 'A second account cleared the saved recording');
+  } finally { URL.revokeObjectURL(collision.audio.uri); }
   const discarded = (await storage.listPendingRecordings('other-owner'))[0];
   await storage.markRecording(discarded, 'discard');
   await storage.removePendingRecording(discarded); // Simulate a late upload acknowledgement.
@@ -47,8 +55,14 @@ document.querySelector('#verify').onclick = run(async () => {
   const other = await storage.listPendingRecordings('other-owner');
   assert(other.length === 1, 'Cleanup touched another account');
   assert(other[0].discardRequested && other[0].id === 'sample-3', 'Lost the pending deletion');
+  const concurrent = { ...rows[0], id: other[0].id, audio: { ...rows[0].audio, uri: URL.createObjectURL(new Blob(['pending'])) } };
+  await storage.savePendingRecording(concurrent);
+  URL.revokeObjectURL(concurrent.audio.uri);
   await storage.removePendingRecording(other[0]);
   assert((await storage.listPendingRecordings('other-owner')).length === 0, 'Deletion acknowledgement was lost');
+  assert((await storage.listPendingRecordings('test-owner')).length === 1, 'A late deletion crossed accounts');
+  await storage.clearPendingRecordings('test-owner');
+  assert((await storage.listPendingRecordings('test-owner')).length === 0, 'Account cleanup left private audio');
   result.textContent = 'PASS: audio bytes and metadata survived restart; accounts stayed isolated; acknowledged samples were removed.';
 });
 </script></html>`;

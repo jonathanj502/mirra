@@ -57,10 +57,11 @@ const browser = await chromium.launch({
   args: ['--use-fake-device-for-media-stream', '--use-fake-ui-for-media-stream', '--disable-background-networking'],
 });
 try {
-  const page = await browser.newPage({
+  const context = await browser.newContext({
     viewport: { width: 360, height: 730 }, permissions: ['microphone'], serviceWorkers: 'block',
   });
-  page.setDefaultTimeout(15_000);
+  context.setDefaultTimeout(30_000);
+  const page = await context.newPage();
   const prompts = [];
   const errors = [];
   let accept = false;
@@ -98,7 +99,7 @@ try {
     if (accept) await dialog.accept();
     else await dialog.dismiss();
   });
-  await page.route('**/*', async route => {
+  await context.route('**/*', async route => {
     const request = route.request();
     const { origin, pathname, searchParams } = new URL(request.url());
     const json = body => route.fulfill({ json: body });
@@ -135,6 +136,7 @@ try {
       }
     }
     if (origin === backend) {
+      if (request.method() === 'DELETE' && pathname === '/account') return route.fulfill({ status: 204 });
       if (pathname === '/auth/status') return json({ email_signup_ready: true, email_enabled: true });
       if (pathname === '/profile/summary') return json({
         total_conversations: 1, total_minutes: 12, average_questions: 4, talk_listen_percent: 42,
@@ -222,6 +224,14 @@ try {
   assert.equal(await page.evaluate(() => window.micRequests), 0);
   assert.equal(await page.getByText(/Ask everyone before|everyone’s consent/).count(), 0);
   assert.equal(prompts.length, 0);
+  assert.equal(new URL(page.url()).searchParams.has('code'), false, 'The router must not put the spent code back');
+  await page.getByRole('tab', { name: 'Insights' }).click();
+  await page.waitForURL(base + '/insights');
+  await page.goBack();
+  await button('Start recording').waitFor();
+  assert.deepEqual(exchanged, ['synthetic-code']);
+  assert.equal(await page.evaluate(() => window.micRequests), 0);
+  assert.equal(new URL(page.url()).searchParams.has('code'), false);
   await page.reload();
   await button('Start recording').waitFor();
   await click('Start recording');
@@ -229,8 +239,23 @@ try {
   assert.ok(await page.evaluate(() => window.micRequests > 0));
   await waitText(/^0:0[1-9] · tap to stop$/i); // Verify the mounted foreground clock and a nonempty sample.
   await page.getByRole('tab', { name: 'Insights' }).click();
+  // Simulate a busy mobile browser whose popstate takes more than
+  // React Navigation's 100 ms fallback. The live capture must survive.
+  const captureDocument = await page.evaluate(() => {
+    const go = history.go.bind(history);
+    history.go = delta => {
+      window.addEventListener('popstate', () => { window.finishedHistory = true; }, { once: true });
+      setTimeout(() => go(delta), 200);
+    };
+    return performance.timeOrigin;
+  });
   await click('Recording. Return to recorder');
   await button('Stop recording').waitFor();
+  await click('Search conversations');
+  await click('Recording. Return to recorder');
+  await page.waitForFunction(() => window.finishedHistory && location.pathname === '/');
+  await button('Stop recording').waitFor();
+  assert.equal(await page.evaluate(() => performance.timeOrigin), captureDocument, 'Tab changes must preserve the live microphone document');
   await page.getByRole('tab', { name: 'Insights' }).click();
   const uploadFailed = page.waitForRequest(request => request.url() === backend + '/recordings');
   await click('Stop and save');
@@ -272,6 +297,8 @@ try {
   await click('Read in context');
   await waitText('3 / 3');
   await click('Go back');
+  await memory.waitFor({ state: 'visible' });
+  assert.equal(await memory.inputValue(), remembered, 'Search is restored without storing the query in a URL');
   await click('Clear search');
   await waitText('What do you remember?');
   assert.equal(await memory.inputValue(), '');
@@ -287,6 +314,7 @@ try {
   assert.equal(resetMethod, 's256');
   await page.goto(base + '/?code=reset-test');
   await waitText('Choose a new password.');
+  assert.equal(new URL(page.url()).searchParams.has('code'), false);
   await page.reload();
   await waitText('Choose a new password.');
   await page.getByLabel('New password').fill('changed-for-fixture');
@@ -396,8 +424,26 @@ try {
   await waitText(/Recording is off/);
   assert.equal(await page.evaluate(() => window.micRequests), 0);
   assert.equal(prompts.length, dialogsBefore);
+
+  // Delete only the synthetic test account, while another tab displays its
+  // saved conversation. The second tab must lose the private view immediately.
+  const observer = await context.newPage();
+  observer.on('pageerror', error => errors.push(error.message));
+  await observer.goto(base);
+  await observer.getByRole('button', { name: 'Continue without AI' }).click();
+  await observer.getByRole('button', { name: 'Open latest debrief' }).click();
+  await observer.getByText(/Ask about their day/).filter({ visible: true }).first().waitFor();
+  await page.bringToFront();
+  await page.getByRole('tab', { name: 'You' }).click();
+  await click('Account actions');
+  await page.getByRole('button', { name: /^Delete account/ }).click();
+  await page.getByLabel('Email or username').waitFor();
+  await observer.bringToFront();
+  await observer.getByLabel('Email or username').waitFor();
+  assert.equal(await observer.getByText(/Ask about their day/).count(), 0);
+  await observer.close();
   assert.deepEqual(errors, []);
-  console.log('PASS signup, recovery, once-only setup, withdrawal, full storage, cross-tab recording, offline retry, debrief, transcript, discard, private search, matched passages and weekly coaching.');
+  console.log('PASS signup, recovery, once-only setup, withdrawal, full storage, cross-tab recording, offline retry, debrief, transcript, discard, private search, matched passages, weekly coaching and two-tab deletion.');
 } finally {
   await browser.close();
 }

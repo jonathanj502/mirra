@@ -187,10 +187,11 @@ export function ProgressScreen() {
               </View>
             )}
           </View>
-          <View accessible accessibilityLabel={w.daily.map((minutes, i) =>
+          <View style={{ alignItems: 'center' }} accessible accessibilityLabel={w.daily.map((minutes, i) =>
             ['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday', 'Sunday'][i] + ' ' +
             (minutes > 0 && minutes < 1 ? 'under one' : Math.round(minutes)) + ' minutes').join(', ')}>
-          <WeeklyBars data={w.daily} labels={DAY_LABELS} width={chartWidth} height={120} color={colors.terracotta} todayIdx={todayIdx} />
+          <WeeklyBars data={w.daily} labels={DAY_LABELS} width={Math.min(368, Math.max(120, width - 72))}
+            height={120} color={colors.terracotta} todayIdx={todayIdx} />
           </View>
         </Card>
       </View>

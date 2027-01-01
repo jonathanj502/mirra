@@ -4,6 +4,7 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useRouter } from 'expo-router';
 import { MemoryMatch, MemoryRange, MemorySource } from '@/api/search';
 import { useMemorySearch } from '@/hooks/useMemorySearch';
+import { memoryExcerpt } from '@/utils/memoryExcerpt';
 import { Icon } from '@/components/Icon';
 import { Body, Eyebrow, Serif } from '@/components/Typography';
 import { RecordingBar } from '@/components/RecordingBar';
@@ -14,17 +15,10 @@ const sources = [['all', 'All'], ['debrief', 'Debriefs'], ['transcript', 'Transc
 const dates = [[null, 'Any time'], [7, '7 days'], [30, '30 days'], [365, '1 year']] as const;
 
 function Result({ item, onOpen }: { item: MemoryMatch; onOpen: () => void }) {
-  // Postgres returns code point positions. Slice only the short excerpt.
-  const chars = Array.from(item.excerpt);
-  const start = Math.max(0, Math.min(item.match_start, chars.length));
-  const end = Math.min(start + item.match_length, chars.length);
-  const lead = chars.slice(0, start).join('');
-  const line = lead.lastIndexOf('\n');
-  const before = line >= 0 && lead.length - line > 10 ? lead.slice(line + 1)
-    : item.passage != null && item.passage > start ? '…' + lead.replace(/^\S*\s+/, '') : lead;
+  const { before, match, after } = memoryExcerpt(item);
   const Highlight = item.source === 'title' ? Serif : Body;
   const highlighted = <>{before}<Highlight style={[styles.highlight, item.source === 'title' && { fontFamily: fonts.serif }]}>
-    {chars.slice(start, end).join('')}</Highlight>{chars.slice(end).join('')}</>;
+    {match}</Highlight>{after}</>;
   return (
     <Pressable accessibilityRole="button" onPress={onOpen} style={({ pressed }) => [styles.result, pressed && styles.down]}>
       <View style={styles.row}>

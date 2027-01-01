@@ -10,7 +10,7 @@ output="$2"
 [[ -t 0 && -n "$device" && "$device" != "booted" ]] || { echo "Select a specific simulator UDID and run interactively." >&2; exit 2; }
 xcrun simctl bootstatus "$device" -b
 mkdir "$output"
-for name in 01-Record 02-Debrief 03-Search 04-Passage 05-Progress; do
+for name in 01-Record 02-Debrief 03-Search 04-Passage 05-Progress 06-Reflect; do
   printf 'Show %s on the dedicated simulator with fictional data only. Press Return to capture. ' "$name"
   read -r
   target="$output/$name.png"
