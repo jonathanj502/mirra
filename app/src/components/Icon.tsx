@@ -64,7 +64,15 @@ export const DotsIcon = ({ size = 20, color = colors.ink }: IconProps) => (
   </Svg>
 );
 
+export const SearchIcon = ({ size = 21, color = colors.ink }: IconProps) => (
+  <Svg viewBox="0 0 24 24" width={size} height={size}>
+    <Circle cx={10.5} cy={10.5} r={7} strokeWidth={1.8} {...base(color)} />
+    <Path d="m16 16 5 5" strokeWidth={1.8} {...base(color)} />
+  </Svg>
+);
+
 export const Icon = {
+  search: SearchIcon,
   mic: MicIcon,
   spark: SparkIcon,
   trend: TrendIcon,

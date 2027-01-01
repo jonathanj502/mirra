@@ -26,6 +26,21 @@ def test_account_deletion_uses_authenticated_owner_and_keeps_errors_visible():
     assert client.delete('/account').status_code == 500
 
 
+def test_only_a_confirmed_missing_account_can_replay_deletion():
+    from supabase_auth.errors import AuthApiError
+    db = MagicMock()
+    app.dependency_overrides[get_db] = lambda: db
+    app.dependency_overrides[verify_token] = lambda: 'owner'
+    client = TestClient(app)
+    with patch('app.main.recording_jobs.remove_user') as remove:
+        db.auth.admin.delete_user.side_effect = AuthApiError('unavailable', 404, None)
+        assert client.delete('/account').status_code == 500
+        remove.assert_not_called()
+        db.auth.admin.delete_user.side_effect = AuthApiError('missing', 404, 'user_not_found')
+        assert client.delete('/account').status_code == 204
+        remove.assert_called_once_with('owner')
+
+
 def test_reflect_rejects_system_messages_and_oversized_context():
     app.dependency_overrides[get_db] = lambda: MagicMock()
     app.dependency_overrides[verify_token] = lambda: 'owner'
@@ -91,7 +106,45 @@ def test_unhandled_provider_error_does_not_log_conversation_content(caplog):
     db.auth.admin.delete_user.side_effect = RuntimeError('private-message-marker')
     app.dependency_overrides[get_db] = lambda: db
     app.dependency_overrides[verify_token] = lambda: 'owner'
-    response = TestClient(app).delete('/account')
+    response = TestClient(app).delete('/account', headers={'Authorization': 'Bearer fixture'})
     assert response.status_code == 500
+    assert response.headers['cache-control'] == 'private, no-store'
     assert 'private-message-marker' not in caplog.text
     assert 'RuntimeError' in caplog.text
+
+def test_readiness_rejects_missing_search_rpc_without_reading_user_history(monkeypatch):
+    import app.main as main
+    monkeypatch.setattr(main.settings, 'openai_api_key', 'fixture')
+    db = MagicMock()
+    db.rpc.side_effect = [MagicMock(), RuntimeError('missing search grant')]
+    assert main.ready(db).status_code == 503
+    name, params = db.rpc.call_args.args
+    assert name == 'search_conversations'
+    assert params['before_at'] == params['since_at']
+    assert params['before_id'] == params['owner_id'] == '00000000-0000-0000-0000-000000000000'
+    db.rpc.side_effect = None
+    assert main.ready(db)['status'] == 'ready'
+
+
+def test_readiness_matches_client_project_and_terms_without_exposing_secrets(monkeypatch):
+    from hashlib import sha256
+    import app.main as main
+    monkeypatch.setattr(main.settings, 'supabase_url', 'https://project.supabase.co/')
+    monkeypatch.setattr(main.settings, 'free_tier_cap', 7)
+    monkeypatch.setattr(main.settings, 'openai_api_key', 'fixture')
+    assert main.ready(MagicMock()) == {
+        'status': 'ready',
+        'auth_project': sha256(b'https://project.supabase.co').hexdigest(),
+        'monthly_debrief_limit': 7,
+    }
+
+
+def test_auth_and_private_errors_are_not_cacheable():
+    client = TestClient(app)
+    with patch("app.main._auth_provider_settings", return_value={}):
+        policy = client.get("/auth/status")
+    assert policy.status_code == 200
+    assert policy.headers["cache-control"] == "private, no-store"
+    response = client.get("/account/export", headers={"Authorization": "Bearer expired-fixture"})
+    assert response.status_code == 401
+    assert response.headers["cache-control"] == "private, no-store"

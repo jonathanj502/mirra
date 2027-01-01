@@ -1,7 +1,8 @@
 import logging
 import traceback
+from hashlib import sha256
 from contextlib import asynccontextmanager
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
 from threading import Lock, BoundedSemaphore
 from uuid import NAMESPACE_URL, UUID, uuid4, uuid5
 
@@ -10,11 +11,12 @@ from fastapi.concurrency import run_in_threadpool
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse, Response
 import httpx
-from jose import JWTError, jwt
+import jwt
 from supabase import Client
 
 from app.auth import verify_token
 from app.config import settings
+from app.conversation_search import router as search_router
 from app.dashboard import build_profile_summary, build_progress, enrich_debrief_row, fallback_reflection
 from app.db import get_db
 from app.models.account import AccountExport
@@ -23,10 +25,13 @@ from app.models.dashboard import ProfileSummary, ProgressResponse, ReflectReques
 from app.models.debrief import Debrief, SessionResponse
 from app.models.settings import UserSettings, UserSettingsUpdate
 from app.reflection import generate_reflection
-from app.rate_limit import check_reflect_limit
+from app.rate_limit import check_login_limit, check_reflect_limit
 from app.pipeline import coordinator
 from app.pipeline.transcription import TranscriptionInputTooLarge
 from app.recording_jobs import RecordingJobs, RecordingUpload, recording_key, UPLOAD_CHUNK_BYTES, SUPPORTED_AUDIO_TYPES
+from app.pipeline.cancellation import (
+    cancel_recording, check_cancelled, set_reflection_context, track_recording, track_reflection,
+)
 from app.usage import complete_recording, get_usage
 from app.user_settings import fetch_user_settings, save_user_settings
 
@@ -41,6 +46,7 @@ async def lifespan(_app):
 
 
 app = FastAPI(title="Mirra Backend", lifespan=lifespan)
+app.include_router(search_router)
 
 USERNAME_CHARS = set("abcdefghijklmnopqrstuvwxyz0123456789_")
 
@@ -65,13 +71,18 @@ _pipeline_slot = BoundedSemaphore(1)
 @app.middleware("http")
 async def catch_unhandled_exceptions(request: Request, call_next):
     try:
-        return await call_next(request)
+        response = await call_next(request)
     except Exception as exc:
         # Provider/validation exception messages can contain conversation content. Keep stack
         # locations and the exception type, never its message, body or request credentials.
         logger.error("Unhandled %s on %s %s\n%s", type(exc).__name__, request.method, request.url.path,
                      ''.join(traceback.format_tb(exc.__traceback__)))
-        return JSONResponse(status_code=500, content={"detail": "Internal server error"})
+        response = JSONResponse(status_code=500, content={"detail": "Internal server error"})
+    # Do not let a browser or native URL cache retain account data or an
+    # authentication response after deletion or a change of account.
+    if "authorization" in request.headers or request.url.path.startswith("/auth/"):
+        response.headers["Cache-Control"] = "private, no-store"
+    return response
 
 
 app.add_middleware(
@@ -91,26 +102,51 @@ def health():
     return {"status": "ok"}
 
 
+# One process owns the spool. Serialize upload admission with account deletion
+# per owner, without holding the worker's filesystem lock during network I/O.
+_admission_locks = tuple(Lock() for _ in range(128))
+
+
+def _admission_lock(owner: str):
+    return _admission_locks[hash(owner) % len(_admission_locks)]
+
+
 @app.get('/ready')
 def ready(db: Client = Depends(get_db)):
     try:
+        if settings.environment == 'production' and not recording_jobs.available():
+            raise ValueError('Recording storage is unavailable')
         if not settings.openai_api_key:
             raise ValueError('Missing AI credential')
         db.table('debrief_deletions').select('debrief_id').limit(0).execute()
         db.table('user_settings').select('coaching_goal').limit(0).execute()
         if not db.rpc('recording_uploads_ready').execute().data:
             raise ValueError('Missing long-recording migration')
+        # Exercise PostgREST's schema cache and grant with an empty cursor range.
+        # This reads no customer rows and requires no extra readiness RPC.
+        zero = '00000000-0000-0000-0000-000000000000'
+        boundary = '1970-01-01T00:00:00Z'
+        db.rpc('search_conversations', {'owner_id': zero, 'terms': ['ready'], 'source_filter': 'debrief',
+                                        'since_at': boundary, 'before_at': boundary, 'before_id': zero}).execute()
     except Exception:
         return JSONResponse(status_code=503, content={'status': 'not_ready'})
-    return {'status': 'ready'}
+    # Compare releases without echoing the configured URL or any credentials.
+    # This is a consistency check, not a replacement for token verification.
+    return {
+        'status': 'ready',
+        'auth_project': sha256(settings.supabase_url.rstrip('/').encode()).hexdigest(),
+        'monthly_debrief_limit': settings.free_tier_cap,
+    }
 
 
 def _service_role_key_configured() -> bool:
     if settings.supabase_service_role_key.startswith("sb_secret_"):
         return True
     try:
-        claims = jwt.get_unverified_claims(settings.supabase_service_role_key)
-    except JWTError:
+        # Format hint for the server's own configured key only. It cannot
+        # authorize a request. User access always goes through verify_token.
+        claims = jwt.decode(settings.supabase_service_role_key, options={"verify_signature": False})
+    except (jwt.PyJWTError, ValueError, TypeError):
         return False
     return claims.get("role") == "service_role"
 
@@ -124,20 +160,31 @@ def _auth_provider_settings() -> dict:
         )
     except httpx.HTTPError:
         return {}
-    if response.status_code >= 400:
+    if response.status_code != 200:
         return {}
-    return response.json()
+    try:
+        config = response.json()
+    except ValueError:
+        return {}
+    return config if isinstance(config, dict) and isinstance(config.get("external"), dict) else {}
 
 
 @app.get("/auth/status")
 def auth_status():
     provider_settings = _auth_provider_settings()
     external = provider_settings.get("external", {})
+    # Only a positive confirmation of the provider policy enables registration.
+    # Existing users can still sign in during a settings outage or signup freeze.
     return {
+        "email_signup_ready": (
+            external.get("email") is True
+            and provider_settings.get("disable_signup") is False
+            and provider_settings.get("mailer_autoconfirm") is False
+        ),
         "username_password_ready": _service_role_key_configured(),
         "google_enabled": bool(external.get("google")),
         "email_enabled": bool(external.get("email")),
-        "signup_disabled": bool(provider_settings.get("disable_signup", False)),
+        "signup_disabled": provider_settings.get("disable_signup") is not False,
     }
 
 
@@ -155,81 +202,81 @@ def _username_email(username: str) -> str:
     return f"{username}@users.mirra.local"
 
 
-async def _password_token(email: str, password: str) -> dict:
-    response = httpx.post(
-        f"{settings.supabase_url.rstrip('/')}/auth/v1/token?grant_type=password",
-        headers={
-            "apikey": settings.supabase_service_role_key,
-            "Content-Type": "application/json",
-        },
-        json={"email": email, "password": password},
-        timeout=15,
-    )
-    if response.status_code >= 400:
+def _password_token(email: str, password: str) -> dict:
+    try:
+        response = httpx.post(
+            f"{settings.supabase_url.rstrip('/')}/auth/v1/token?grant_type=password",
+            headers={"apikey": settings.supabase_service_role_key},
+            json={"email": email, "password": password},
+            timeout=15,
+        )
+    except httpx.HTTPError as exc:
+        raise HTTPException(503, "Sign-in is temporarily unavailable") from exc
+    if response.status_code == 429:
+        raise HTTPException(429, "Too many sign-in attempts. Please wait before trying again.")
+    if response.status_code >= 500:
+        raise HTTPException(503, "Sign-in is temporarily unavailable")
+    if response.status_code != 200:
         raise HTTPException(status_code=401, detail="Invalid username or password")
     return response.json()
 
 
-def _fetch_debrief_rows(db: Client, user_id: str, limit: int = 100, offset: int = 0) -> list[dict]:
+_SUMMARY_COLUMNS = "id,session_id,user_id,created_at,observation,pattern_to_reduce,thing_to_try_next,stats"
+
+
+def _fetch_debrief_rows(db: Client, user_id: str, limit: int = 100, offset: int = 0,
+                        include_transcript: bool = True) -> list[dict]:
+    columns = "*" if include_transcript else _SUMMARY_COLUMNS
     result = (
         db.table("debriefs")
-        .select("*")
+        .select(columns)
         .eq("user_id", user_id)
         .order("created_at", desc=True)
+        .order("id", desc=True)
         .range(offset, offset + limit - 1)
         .execute()
     )
-    return [enrich_debrief_row(row) for row in (result.data or [])]
+    return [enrich_debrief_row(row) if include_transcript else {**row, "transcript": None}
+            for row in (result.data or [])]
 
 
-def _fetch_debrief_row(db: Client, user_id: str, debrief_id: str) -> dict | None:
+def _summary_rows(db: Client, user_id: str, *, legacy_metrics: bool = False) -> list[dict]:
+    # Offline uploads can be saved out of date order. Page through the owner's
+    # full history. Only Progress needs old transcripts to derive missing metrics.
+    size = 25 if legacy_metrics else 500
+    rows = []
+    while True:
+        page = _fetch_debrief_rows(db, user_id, limit=size, offset=len(rows), include_transcript=legacy_metrics)
+        rows.extend({**row, "transcript": None} for row in page)
+        if len(page) < size:
+            return rows
+
+
+def _fetch_debrief_row(db: Client, user_id: str, debrief_id: str, *, include_transcript: bool = True) -> dict | None:
     result = (
         db.table("debriefs")
-        .select("*")
+        .select("*" if include_transcript else _SUMMARY_COLUMNS)
         .eq("user_id", user_id)
         .eq("id", debrief_id)
         .maybe_single()
         .execute()
     )
-    return enrich_debrief_row(result.data) if result and result.data else None
+    if not result or not result.data:
+        return None
+    return enrich_debrief_row(result.data) if include_transcript else {**result.data, "transcript": None}
 
 
-# TODO: sign-up has no real email today (fabricates <username>@users.mirra.local, no
-# verification). Tighten before wider launch: add a required, verified email field so
-# accounts are recoverable and can't be thrown away in one curl call. Decide whether
-# username stays as the login handle or is replaced by email+password outright.
-@app.post("/auth/username/sign-up", response_model=UsernameAuthResponse)
-async def username_sign_up(payload: UsernameAuthRequest):
-    username = _normalize_username(payload.username)
-    email = _username_email(username)
-    response = httpx.post(
-        f"{settings.supabase_url.rstrip('/')}/auth/v1/admin/users",
-        headers={
-            "apikey": settings.supabase_service_role_key,
-            "Authorization": f"Bearer {settings.supabase_service_role_key}",
-            "Content-Type": "application/json",
-        },
-        json={
-            "email": email,
-            "password": payload.password,
-            "email_confirm": True,
-            "user_metadata": {"username": username},
-        },
-        timeout=15,
-    )
-    if response.status_code in {401, 403}:
-        raise HTTPException(status_code=503, detail="Supabase service-role key is required for username sign-up")
-    if response.status_code == 422:
-        raise HTTPException(status_code=409, detail="Username is already taken")
-    if response.status_code >= 400:
-        raise HTTPException(status_code=502, detail="Could not create account")
-    return await _password_token(email, payload.password)
+@app.post("/auth/username/sign-up", status_code=410)
+def retired_username_sign_up():
+    # Old builds must never create another auto-confirmed account.
+    raise HTTPException(410, "Update Mirra to sign up with a verified email address.")
 
 
 @app.post("/auth/username/sign-in", response_model=UsernameAuthResponse)
-async def username_sign_in(payload: UsernameAuthRequest):
+def username_sign_in(payload: UsernameAuthRequest, request: Request):
     username = _normalize_username(payload.username)
-    return await _password_token(_username_email(username), payload.password)
+    check_login_limit(username, request.client.host if request.client else "unknown")
+    return _password_token(_username_email(username), payload.password)
 
 
 @app.get("/usage")
@@ -239,7 +286,7 @@ def usage(user_id: str = Depends(verify_token), db: Client = Depends(get_db)):
 
 @app.get("/profile/summary", response_model=ProfileSummary)
 def profile_summary(user_id: str = Depends(verify_token), db: Client = Depends(get_db)):
-    rows = _fetch_debrief_rows(db, user_id, limit=500)
+    rows = _summary_rows(db, user_id)
     return build_profile_summary(rows, get_usage(db, user_id))
 
 
@@ -257,6 +304,9 @@ def account_export(user_id: str = Depends(verify_token), db: Client = Depends(ge
         deleted_ids.extend(row['debrief_id'] for row in markers)
         if len(markers) < 500:
             break
+    # Receipt metadata can outlive the uploaded file. Preserve that data
+    # without telling the owner a finished conversation is still pending.
+    uploads = recording_jobs.export(user_id)
     return AccountExport(
         exported_at=datetime.now(timezone.utc),
         user_id=user_id,
@@ -264,21 +314,42 @@ def account_export(user_id: str = Depends(verify_token), db: Client = Depends(ge
         settings=fetch_user_settings(db, user_id),
         debriefs=rows,
         deleted_conversation_ids=deleted_ids,
-        pending_recordings=recording_jobs.export(user_id),
+        pending_recordings=[job for job in uploads if job['status'] != 'completed'],
+        completed_upload_receipts=[job for job in uploads if job['status'] == 'completed'],
     )
 
 
 @app.delete("/account", status_code=204)
 def delete_account(user_id: str = Depends(verify_token), db: Client = Depends(get_db)):
     # Auth deletion cascades to debriefs, usage, and settings via their foreign keys.
-    with recording_jobs.lock:
+    with _admission_lock(user_id):
         try:
             db.auth.admin.delete_user(user_id)
         except Exception as exc:
-            if str(getattr(exc, "status", "")) != "404":
+            # A missing project or unavailable endpoint is not evidence that
+            # this user's account was deleted. Only replay a confirmed result.
+            if not _account_not_found(exc):
                 raise
+        cancel_recording(user_id)
         recording_jobs.remove_user(user_id)
     return Response(status_code=204)
+
+
+def _account_not_found(exc: Exception) -> bool:
+    return str(getattr(exc, 'status', '')) == '404' and getattr(exc, 'code', None) == 'user_not_found'
+
+
+def _require_current_account(db: Client, user_id: str, *, queued=False):
+    # Signed tokens and durable work can both outlive a deleted user. Do not
+    # start new processing, or purge a queued clip on a transport error.
+    try:
+        account = db.auth.admin.get_user_by_id(user_id)
+    except Exception as exc:
+        if _account_not_found(exc):
+            raise HTTPException(410 if queued else 401, 'This account is no longer available.') from exc
+        raise HTTPException(503, 'Could not verify this account. Try again later.') from exc
+    if not account.user or account.user.id != user_id:
+        raise HTTPException(503 if queued else 401, 'Could not verify this account.')
 
 
 @app.get("/settings", response_model=UserSettings)
@@ -301,7 +372,7 @@ def progress_summary(
     user_id: str = Depends(verify_token),
     db: Client = Depends(get_db),
 ):
-    rows = _fetch_debrief_rows(db, user_id, limit=500)
+    rows = _summary_rows(db, user_id, legacy_metrics=True)
     return build_progress(rows, max_weeks=weeks)
 
 
@@ -331,7 +402,8 @@ def create_session(
         if not _pipeline_slot.acquire(blocking=False):
             raise HTTPException(status_code=503, detail='Mirra is processing another recording. Your saved recording will upload automatically.', headers={'Retry-After': '60'})
         try:
-            return _process_session(audio, started_at, client_duration_seconds, title, user_id, db, debrief_id)
+            with track_recording(user_id, debrief_id) as cancelled:
+                return _process_session(audio, started_at, client_duration_seconds, title, user_id, db, debrief_id, cancelled)
         finally:
             _pipeline_slot.release()
     finally:
@@ -345,7 +417,7 @@ def _session_response(db: Client, user_id: str, row: dict):
     return {"debrief": row, "used_this_month": usage["used_this_month"], "remaining": usage["remaining"]}
 
 
-def _process_session(audio, started_at, client_duration_seconds, title, user_id, db, debrief_id):
+def _process_session(audio, started_at, client_duration_seconds, title, user_id, db, debrief_id, cancelled):
     if debrief_id:
         deleted = db.table('debrief_deletions').select('debrief_id').eq('user_id', user_id).eq('debrief_id', debrief_id).maybe_single().execute()
         if deleted and isinstance(deleted.data, dict) and deleted.data.get('debrief_id') == debrief_id:
@@ -366,9 +438,11 @@ def _process_session(audio, started_at, client_duration_seconds, title, user_id,
 
     if get_usage(db, user_id)['remaining'] <= 0:
         raise HTTPException(402, 'Monthly debrief limit reached')
+    _require_current_account(db, user_id)
     user_settings = fetch_user_settings(db, user_id)
     try:
-        result = coordinator.run(audio.file, content_type=content_type, coaching_goal=user_settings.coaching_goal)
+        result = coordinator.run(audio.file, content_type=content_type, coaching_goal=user_settings.coaching_goal,
+                                 cancelled=cancelled)
     except (TranscriptionInputTooLarge, coordinator.AudioDurationTooLong) as exc:
         raise HTTPException(413, str(exc)) from exc
     except ValueError as exc:
@@ -384,6 +458,7 @@ def _process_session(audio, started_at, client_duration_seconds, title, user_id,
                    **result["stats"].get("metadata", {}),
                    **{k: v for k, v in metadata.items() if v is not None},
                }}}
+    check_cancelled(cancelled)
     row = complete_recording(db, user_id, debrief_id, payload)
     return _session_response(db, user_id, row)
 
@@ -392,19 +467,21 @@ def _process_session(audio, started_at, client_duration_seconds, title, user_id,
 def debriefs(
     limit: int = Query(50, ge=1, le=100),
     offset: int = Query(0, ge=0),
+    include_transcript: bool = Query(True),
     user_id: str = Depends(verify_token),
     db: Client = Depends(get_db),
 ):
-    return _fetch_debrief_rows(db, user_id, limit=limit, offset=offset)
+    return _fetch_debrief_rows(db, user_id, limit=limit, offset=offset, include_transcript=include_transcript)
 
 
 @app.get("/debriefs/{debrief_id}", response_model=Debrief)
 def debrief_detail(
     debrief_id: str,
+    include_transcript: bool = Query(True),
     user_id: str = Depends(verify_token),
     db: Client = Depends(get_db),
 ):
-    row = _fetch_debrief_row(db, user_id, debrief_id)
+    row = _fetch_debrief_row(db, user_id, debrief_id, include_transcript=include_transcript)
     if not row:
         raise HTTPException(status_code=404, detail="Debrief not found")
     return row
@@ -417,8 +494,10 @@ def delete_debrief(
     db: Client = Depends(get_db),
 ):
     # Scope the mutation itself: service-role access bypasses database RLS.
-    db.rpc('delete_debrief_permanently', {'owner_id': user_id, 'target_id': str(debrief_id)}).execute()
-    recording_jobs.cancel(user_id, str(debrief_id))
+    with _admission_lock(user_id):
+        db.rpc('delete_debrief_permanently', {'owner_id': user_id, 'target_id': str(debrief_id)}).execute()
+        cancel_recording(user_id, str(debrief_id))
+        recording_jobs.cancel(user_id, str(debrief_id))
     return Response(status_code=204)
 
 
@@ -432,21 +511,15 @@ def _recording_result(db, user_id, key):
 
 @app.post('/recordings')
 def start_recording_upload(payload: RecordingUpload, user_id: str = Depends(verify_token), db: Client = Depends(get_db)):
-    completed = _recording_result(db, user_id, recording_key(user_id, payload.recording_id))
-    if completed:
-        return completed
-    if get_usage(db, user_id)['remaining'] <= 0:
-        raise HTTPException(402, 'Monthly debrief limit reached')
-    with recording_jobs.lock:
-        # A signed JWT can outlive account deletion. Do not recreate server audio for it.
-        try:
-            account = db.auth.admin.get_user_by_id(user_id)
-        except Exception as exc:
-            if str(getattr(exc, 'status', '')) == '404':
-                raise HTTPException(401, 'This account is no longer available.') from exc
-            raise
-        if not account.user or account.user.id != user_id:
-            raise HTTPException(401, 'This account is no longer available.')
+    # Serialize the tombstone check and filesystem creation with cancellation.
+    # A client may retry a POST while an earlier DELETE is still in flight.
+    with _admission_lock(user_id):
+        completed = _recording_result(db, user_id, recording_key(user_id, payload.recording_id))
+        if completed:
+            return completed
+        if get_usage(db, user_id)['remaining'] <= 0:
+            raise HTTPException(402, 'Monthly debrief limit reached')
+        _require_current_account(db, user_id)
         return recording_jobs.create(user_id, payload)
 
 
@@ -478,35 +551,73 @@ def finish_recording_upload(recording_id: str, user_id: str = Depends(verify_tok
 @app.delete('/recordings/{recording_id}', status_code=204)
 def discard_recording(recording_id: str, user_id: str = Depends(verify_token), db: Client = Depends(get_db)):
     key = recording_key(user_id, recording_id)
-    db.rpc('delete_debrief_permanently', {'owner_id': user_id, 'target_id': key}).execute()
-    recording_jobs.cancel(user_id, key)
+    with _admission_lock(user_id):
+        db.rpc('delete_debrief_permanently', {'owner_id': user_id, 'target_id': key}).execute()
+        cancel_recording(user_id, key)
+        recording_jobs.cancel(user_id, key)
     return Response(status_code=204)
 
 
 def _run_recording_job(job, path, progress):
     db = get_db()
     user_id, key = job['user_id'], job['id']
-    with _pipeline_slot:
+    with _pipeline_slot, track_recording(user_id, key) as cancelled:
         if _recording_result(db, user_id, key):
             return
+        _require_current_account(db, user_id, queued=True)
         if get_usage(db, user_id)['remaining'] <= 0:
             raise HTTPException(402, 'Monthly debrief limit reached')
         # Auth tokens can expire while a job runs. Work is bound to its authenticated upload owner.
         user_settings = fetch_user_settings(db, user_id)
         try:
-            result = coordinator.run(path, content_type=job['content_type'], coaching_goal=user_settings.coaching_goal, progress=progress)
-        except coordinator.AudioDurationTooLong as exc:
+            result = coordinator.run(path, content_type=job['content_type'], coaching_goal=user_settings.coaching_goal,
+                                     progress=progress, cancelled=cancelled)
+        except (TranscriptionInputTooLarge, coordinator.AudioDurationTooLong) as exc:
             raise HTTPException(413, str(exc)) from exc
         except ValueError as exc:
             raise HTTPException(422, 'Could not decode audio') from exc
-        progress(100)  # Recheck cancellation before committing.
         metadata = {k: job[k] for k in ('started_at', 'client_duration_seconds', 'title', 'content_type') if job.get(k) is not None}
         metadata.update(original_filename=job['filename'], coaching_goal=user_settings.coaching_goal)
         save_transcripts = fetch_user_settings(db, user_id).save_transcripts
+        progress(100)  # Recheck cancellation before committing.
         payload = {**result, 'session_id': str(uuid4()),
                    'transcript': result['transcript'] if save_transcripts else None,
                    'stats': {**result['stats'], 'metadata': {**result['stats'].get('metadata', {}), **metadata}}}
+        check_cancelled(cancelled)
         complete_recording(db, user_id, key, payload)
+
+
+@app.post("/reflect/week/{week_key}", response_model=ReflectResponse)
+def reflect_week(
+    week_key: date,
+    payload: ReflectRequest,
+    user_id: str = Depends(verify_token),
+    db: Client = Depends(get_db),
+):
+    # A distinct endpoint prevents older servers from treating a week as the latest clip.
+    if payload.conversation_id or week_key.weekday() != 0:
+        raise HTTPException(422, "Choose one week starting on Monday.")
+    check_reflect_limit(user_id)
+    with track_reflection(user_id) as cancelled:
+        _require_current_account(db, user_id)
+        rows = _summary_rows(db, user_id)
+        weeks = build_progress(rows, max_weeks=26).weeks
+        week = next((item for item in weeks if item.week_key == week_key.isoformat()), None)
+        if week is None or not week.conversation_count:
+            raise HTTPException(404, "No saved conversations for that week. Refresh Progress and try again.")
+
+        set_reflection_context(cancelled, (str(item.id) for item in week.conversations))
+        preferences = fetch_user_settings(db, user_id)
+        check_cancelled(cancelled)
+        text = generate_reflection(
+            [], payload, week=week, coaching_tone=preferences.coaching_tone,
+            coaching_depth=preferences.coaching_depth, coaching_goal=preferences.coaching_goal,
+            cancelled=cancelled,
+        )
+        check_cancelled(cancelled)
+        if not text:
+            raise HTTPException(503, "Weekly coaching is unavailable right now. Your message is here to retry.")
+        return {"reply": text, "used_model": True}
 
 
 @app.post("/reflect", response_model=ReflectResponse)
@@ -515,25 +626,28 @@ def reflect(
     user_id: str = Depends(verify_token),
     db: Client = Depends(get_db),
 ):
-    if payload.conversation_id:
-        row = _fetch_debrief_row(db, user_id, str(payload.conversation_id))
-        if not row:
-            raise HTTPException(status_code=404, detail="Debrief not found")
-        rows = [row]
-    else:
-        rows = _fetch_debrief_rows(db, user_id, limit=1)
-
-    user_settings = fetch_user_settings(db, user_id)
     check_reflect_limit(user_id)
-    text = generate_reflection(
-        rows,
-        payload,
-        coaching_tone=user_settings.coaching_tone,
-        coaching_depth=user_settings.coaching_depth,
-        include_transcript=user_settings.include_transcript_in_reflect,
-        coaching_goal=user_settings.coaching_goal,
-    )
-    if text:
-        return {"reply": text, "used_model": True}
+    target = str(payload.conversation_id) if payload.conversation_id else None
+    with track_reflection(user_id, target) as cancelled:
+        _require_current_account(db, user_id)
+        preferences = fetch_user_settings(db, user_id)
+        include = preferences.include_transcript_in_reflect
+        if target:
+            row = _fetch_debrief_row(db, user_id, target, include_transcript=include)
+            if not row:
+                raise HTTPException(status_code=404, detail="Debrief not found")
+            rows = [row]
+        else:
+            rows = _fetch_debrief_rows(db, user_id, limit=1, include_transcript=include)
 
-    return {"reply": fallback_reflection(rows, payload.prompt), "used_model": False}
+        set_reflection_context(cancelled, (str(item['id']) for item in rows))
+        text = generate_reflection(
+            rows, payload, coaching_tone=preferences.coaching_tone,
+            coaching_depth=preferences.coaching_depth, include_transcript=include,
+            coaching_goal=preferences.coaching_goal, cancelled=cancelled,
+        )
+        check_cancelled(cancelled)
+        if text:
+            return {"reply": text, "used_model": True}
+
+        return {"reply": fallback_reflection(rows, payload.prompt), "used_model": False}

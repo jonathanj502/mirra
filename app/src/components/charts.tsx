@@ -171,7 +171,7 @@ export function WeeklyBars({
     return Math.ceil(n / 30) * 30;
   };
   const max = nice(rawMax);
-  const gap = 8, padL = 28, padB = 18, padT = 4;
+  const gap = 8, padL = max >= 1000 ? 42 : max >= 100 ? 34 : 28, padB = 18, padT = 4;
   const innerW = width - padL;
   const innerH = height - padB - padT;
   const bw = (innerW - gap * (data.length - 1)) / data.length;

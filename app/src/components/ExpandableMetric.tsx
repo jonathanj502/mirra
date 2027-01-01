@@ -2,17 +2,13 @@
 // body. Ported from screen-analytics.jsx ExpandableMetric + ChartGlyph.
 import React, { useState } from 'react';
 import {
-  View, Pressable, StyleSheet, LayoutAnimation, Platform, UIManager,
+  View, Pressable, StyleSheet,
 } from 'react-native';
 import Svg, { Circle, Rect, Path, Line, Polygon } from 'react-native-svg';
 import { Card } from './ui';
 import { Body, Serif, Eyebrow } from './Typography';
 import { Icon } from './Icon';
 import { colors, fonts } from '@/theme/tokens';
-
-if (Platform.OS === 'android' && UIManager.setLayoutAnimationEnabledExperimental) {
-  UIManager.setLayoutAnimationEnabledExperimental(true);
-}
 
 export type ChartKind = 'donut' | 'bar' | 'line' | 'dots' | 'radar';
 
@@ -93,14 +89,13 @@ export function ExpandableMetric({
 }: ExpandableMetricProps) {
   const [open, setOpen] = useState(defaultOpen);
   const toggle = () => {
-    LayoutAnimation.configureNext(LayoutAnimation.create(220, 'easeInEaseOut', 'opacity'));
     setOpen((o) => !o);
   };
   const deltaColor = delta?.positive ? colors.sage : delta?.neutral ? colors.muted : colors.coral;
 
   return (
     <Card style={styles.card}>
-      <Pressable accessibilityRole="button" aria-expanded={open} onPress={toggle} style={styles.header}>
+      <Pressable accessibilityRole="button" accessibilityState={{ expanded: open }} aria-expanded={open} onPress={toggle} style={({ pressed }) => [styles.header, pressed && { backgroundColor: colors.card2 }]}>
         <ChartGlyph kind={chartKind} color={accent} />
         <View style={styles.headerMid}>
           <Eyebrow>{eyebrow}</Eyebrow>

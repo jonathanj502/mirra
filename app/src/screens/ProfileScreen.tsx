@@ -1,6 +1,6 @@
 // You: identity, stats, plans and settings.
 import React, { useEffect, useState } from 'react';
-import { ActivityIndicator, Linking, Modal, Pressable, ScrollView, Switch, View, StyleSheet } from 'react-native';
+import { ActivityIndicator, Alert, Modal, Platform, Pressable, ScrollView, Switch, View, StyleSheet } from 'react-native';
 import { useLocalSearchParams, useRouter } from 'expo-router';
 import { LinearGradient } from 'expo-linear-gradient';
 import Svg, { Path } from 'react-native-svg';
@@ -12,9 +12,10 @@ import { colors, fonts } from '@/theme/tokens';
 import { deleteAccount, exportAccountData } from '@/api/client';
 import { saveJsonDownload } from '@/utils/exportData';
 import { confirmAction } from '@/utils/confirm';
-import { clearPendingRecordings } from '@/storage/pendingRecordings';
-import { PRIVACY_URL, TERMS_URL, SUPPORT_URL } from '@/config/legal';
-import { AI_DISCLAIMER, withdrawAIConsent } from '@/privacy/aiConsent';
+import { cleanDeletedAccount } from '@/storage/deletedAccount';
+import { iosRelease } from '@/config/distribution';
+import { openInfo, PRIVACY_URL, TERMS_URL, SUPPORT_URL } from '@/config/legal';
+import { AI_DISCLAIMER, RECORDING_NOTICE, readConsent, requestAIConsent, withdrawAIConsent } from '@/privacy/aiConsent';
 import { useRecordAudio } from '@/hooks/useRecordAudio';
 import { useAuth } from '@/auth/AuthContext';
 import { useProfileSummary } from '@/hooks/useProfileSummary';
@@ -56,7 +57,7 @@ function Avatar({ initials = 'MC', size = 84 }: { initials?: string; size?: numb
       start={{ x: 0, y: 0 }} end={{ x: 1, y: 1 }}
       style={[styles.avatar, { width: size, height: size, borderRadius: size / 2 }]}
     >
-      <Serif style={{ fontSize: size * 0.46, color: '#FBF6EA' }}>{initials}</Serif>
+      <Serif numberOfLines={1} adjustsFontSizeToFit style={{ fontSize: size * 0.46, color: '#FBF6EA', textAlign: 'center' }}>{initials}</Serif>
     </LinearGradient>
   );
 }
@@ -64,7 +65,7 @@ function Avatar({ initials = 'MC', size = 84 }: { initials?: string; size?: numb
 function StatPill({ value, label, accent }: { value: string; label: string; accent: string }) {
   return (
     <View style={styles.statPill}>
-      <Serif style={{ fontSize: 24, lineHeight: 24, color: accent }}>{value}</Serif>
+      <Serif style={{ fontSize: 24, lineHeight: 26, color: accent, textAlign: 'center' }}>{value}</Serif>
       <Body style={styles.statLabel}>{label}</Body>
     </View>
   );
@@ -174,12 +175,9 @@ function ChoiceRow({
   );
 }
 
-function HelpAction({ label, hint }: { label: string; hint: string }) {
-  const open = () => {
-    void Linking.openURL(SUPPORT_URL);
-  };
+function HelpAction({ label, hint, url }: { label: string; hint: string; url: string }) {
   return (
-    <Pressable accessibilityRole="link" onPress={open} style={styles.helpAction}>
+    <Pressable accessibilityRole="link" onPress={() => void openInfo(url)} style={styles.helpAction}>
       <View style={{ flex: 1, minWidth: 0 }}>
         <Body style={styles.optionLabel}>{label}</Body>
         <Body style={styles.optionHint}>{hint}</Body>
@@ -226,10 +224,49 @@ function SettingsSheet({
   const visible = panel !== null;
   const { user } = useAuth();
   const [privacyNote, setPrivacyNote] = useState<string | null>(null);
-  const [withdrawing, setWithdrawing] = useState(false);
-  useEffect(() => { setPrivacyNote(null); }, [panel]);
+  const [privacy, setPrivacy] = useState<Awaited<ReturnType<typeof readConsent>> | null>(null);
+  const [privacyReadFailed, setPrivacyReadFailed] = useState(false);
+  const [changingPrivacy, setChangingPrivacy] = useState(false);
+  useEffect(() => {
+    setPrivacyNote(null);
+    setPrivacy(null);
+    setPrivacyReadFailed(false);
+    if (panel !== 'privacy' || !user) return;
+    let active = true;
+    readConsent(user.id).then(state => {
+      if (active) setPrivacy(state);
+    }).catch(() => {
+      if (!active) return;
+      setPrivacyReadFailed(true);
+      setPrivacyNote('Couldn’t read your choice. You can still withdraw consent or reopen Voice & privacy to try again.');
+    });
+    return () => { active = false; };
+  }, [panel, user?.id]);
+
+  async function changePrivacy(enable: boolean) {
+    if (!user || changingPrivacy) return;
+    setChangingPrivacy(true);
+    setPrivacyNote(null);
+    try {
+      if (enable) {
+        if (!await requestAIConsent(user.id, true)) return;
+        setPrivacyNote('Recording is enabled. Tap Record when you’re ready.');
+      } else {
+        const saved = await withdrawAIConsent(user.id);
+        setPrivacyNote(saved
+          ? 'Recording and new uploads are paused on this device. Audio already sent may still be processed.'
+          : 'Approval removed. Storage is full, so setup may appear again when you reopen Mirra.');
+      }
+      setPrivacyReadFailed(false);
+      setPrivacy({ completed: true, recording: enable, ai: enable });
+    } catch {
+      setPrivacyNote('Couldn’t update your choice. Please try again.');
+    } finally {
+      setChangingPrivacy(false);
+    }
+  }
   return (
-    <Modal visible={visible} transparent animationType="slide" onRequestClose={() => { if (!saving) onClose(); }}>
+    <Modal visible={visible} transparent animationType="slide" onRequestClose={() => { if (!saving && !changingPrivacy) onClose(); }}>
       <View style={styles.sheetScrim}>
         <ScrollView style={{ flexGrow: 0, maxHeight: '90%' }} contentContainerStyle={styles.sheet}>
           <View style={styles.sheetGrabber} />
@@ -240,18 +277,18 @@ function SettingsSheet({
                 <Serif style={styles.sheetTitle}>{settingsTitle(panel)}</Serif>
               </View>
             </View>
-            <Pressable accessibilityRole="button" disabled={saving} onPress={onClose} hitSlop={10} style={styles.closeButton}>
+            <Pressable accessibilityRole="button" disabled={saving || changingPrivacy} onPress={onClose} hitSlop={10} style={styles.closeButton}>
               <Body style={styles.closeText}>Done</Body>
             </Pressable>
           </View>
 
-          {loading ? (
+          {loading && panel !== 'privacy' ? (
             <View style={styles.sheetLoading}>
               <ActivityIndicator color={colors.terracotta} />
             </View>
           ) : null}
 
-          {panel === 'plan' ? (
+          {!iosRelease && panel === 'plan' ? (
             <View style={styles.sheetBody}>
               <Card>
                 <Serif style={styles.sheetTitle}>Mirra Free</Serif>
@@ -274,39 +311,42 @@ function SettingsSheet({
             </View>
           ) : null}
 
-          {!loading && panel === 'privacy' ? (
+          {panel === 'privacy' ? (
             <View style={styles.sheetBody}>
-              <SwitchRow
-                label="Save transcripts"
-                hint="Keep future transcripts with each debrief."
-                value={settings.saveTranscripts}
-                onChange={(value) => onChange({ saveTranscripts: value })}
-              />
-              <SwitchRow
-                label="Use transcript in Reflect"
-                hint="Send short excerpts to OpenAI for context."
-                value={settings.includeTranscriptInReflect}
-                onChange={(value) => onChange({ includeTranscriptInReflect: value })}
-              />
+              {!loading && <>
+                <SwitchRow
+                  label="Save transcripts"
+                  hint="Keep future transcripts with each debrief."
+                  value={settings.saveTranscripts}
+                  onChange={(value) => onChange({ saveTranscripts: value })}
+                />
+                <SwitchRow
+                  label="Use transcript in Reflect"
+                  hint="Send short excerpts to OpenAI for context."
+                  value={settings.includeTranscriptInReflect}
+                  onChange={(value) => onChange({ includeTranscriptInReflect: value })}
+                />
+              </>}
               <View style={styles.factBox}>
                 <Body style={styles.factTitle}>Privacy & AI</Body>
                 <Body style={styles.factText}>{AI_DISCLAIMER}</Body>
+                {privacy?.recording && <>
+                  <Body style={[styles.factTitle, { marginTop: 14 }]}>Before you record</Body>
+                  <Body style={styles.factText}>{RECORDING_NOTICE}</Body>
+                </>}
               </View>
-              <Pressable accessibilityRole="button" disabled={!user || withdrawing} style={styles.helpAction}
-                onPress={async () => {
-                  if (!user || withdrawing) return;
-                  setWithdrawing(true);
-                  try {
-                    await withdrawAIConsent(user.id);
-                    setPrivacyNote('AI consent withdrawn on this device.');
-                  } catch {
-                    setPrivacyNote('Could not withdraw consent. Please try again.');
-                  } finally {
-                    setWithdrawing(false);
-                  }
-                }}>
-                <Body style={styles.optionLabel}>Withdraw AI consent</Body>
-              </Pressable>
+              {privacy && !privacy.recording && (
+                <Pressable accessibilityRole="button" disabled={changingPrivacy} style={styles.helpAction}
+                  onPress={() => void changePrivacy(true)}>
+                  <Body style={styles.optionLabel}>Enable recording and AI</Body>
+                </Pressable>
+              )}
+              {(privacy?.ai || privacyReadFailed) && (
+                <Pressable accessibilityRole="button" disabled={changingPrivacy} style={styles.helpAction}
+                  onPress={() => void changePrivacy(false)}>
+                  <Body style={styles.optionLabel}>Withdraw AI consent</Body>
+                </Pressable>
+              )}
               {privacyNote ? <Body accessibilityRole="alert" style={styles.factText}>{privacyNote}</Body> : null}
             </View>
           ) : null}
@@ -350,9 +390,9 @@ function SettingsSheet({
 
           {!loading && panel === 'help' ? (
             <View style={styles.sheetBody}>
-              <HelpAction label="Send feedback" hint="Tell us what felt useful or odd." />
-              <HelpAction label="Report an issue" hint="Share what broke and where." />
-              <HelpAction label="Privacy question" hint="Ask about data, audio, or transcripts." />
+              <HelpAction label="Help & contact" hint="Recording, sign-in and private support." url={SUPPORT_URL} />
+              <HelpAction label="Privacy policy" hint="Audio, AI processing and deletion." url={PRIVACY_URL} />
+              <HelpAction label="Terms of use" hint="Permission and responsible use." url={TERMS_URL} />
             </View>
           ) : null}
 
@@ -370,6 +410,7 @@ function AccountActionRow({
   label,
   hint,
   loading,
+  disabled,
   destructive,
   isLast,
   onPress,
@@ -377,6 +418,7 @@ function AccountActionRow({
   label: string;
   hint: string;
   loading?: boolean;
+  disabled?: boolean;
   destructive?: boolean;
   isLast?: boolean;
   onPress: () => void;
@@ -384,7 +426,7 @@ function AccountActionRow({
   return (
     <Pressable
       onPress={onPress}
-      disabled={loading}
+      disabled={disabled || loading}
       accessibilityRole="button"
       accessibilityLabel={label}
       style={({ pressed }) => [styles.accountAction, !isLast && styles.accountActionBorder, pressed && styles.settingPressed]}
@@ -424,46 +466,46 @@ function AccountMenu({
   onDelete: () => void;
 }) {
   return (
-    <Modal visible={visible} transparent animationType="fade" onRequestClose={onClose}>
+    <Modal visible={visible} transparent animationType="fade" onRequestClose={() => { if (!busy) onClose(); }}>
       <View style={styles.menuScrim}>
         <ScrollView style={{ flexGrow: 0, maxHeight: '90%' }} contentContainerStyle={styles.accountMenu}>
           <View style={styles.sheetGrabber} />
           <View style={styles.sheetHeader}>
             <View style={{ flex: 1, minWidth: 0 }}>
               <Eyebrow>Account</Eyebrow>
-              <Serif style={styles.sheetTitle}>Mirra Member</Serif>
+              <Serif style={styles.sheetTitle}>Your account</Serif>
               <Body style={styles.accountMenuSubtext}>{label}</Body>
             </View>
-            <Pressable accessibilityRole="button" onPress={onClose} hitSlop={10} style={styles.closeButton}>
+            <Pressable accessibilityRole="button" onPress={onClose} disabled={!!busy} hitSlop={10} style={styles.closeButton}>
               <Body style={styles.closeText}>Done</Body>
             </Pressable>
           </View>
 
           <View style={styles.accountActionList}>
-            <AccountActionRow
+            {!iosRelease ? <AccountActionRow disabled={!!busy}
               label="Plans"
               hint="Mirra Free and Mirra Pro · $8/month."
               onPress={onPlans}
-            />
-            <AccountActionRow
+            /> : null}
+            <AccountActionRow disabled={!!busy}
               label="Download my data"
               hint="Conversations and settings."
               loading={busy === 'export'}
               onPress={onExport}
             />
-            <AccountActionRow
+            <AccountActionRow disabled={!!busy}
               label="Help & feedback"
               hint="Contact, issue reports, and privacy questions."
               onPress={onHelp}
             />
-            <AccountActionRow
+            <AccountActionRow disabled={!!busy}
               label="Sign out"
               hint="Leave this device signed out."
               loading={busy === 'signOut'}
               destructive
               onPress={onSignOut}
             />
-            <AccountActionRow label="Delete account" hint="Permanently remove your account and all saved conversations." destructive isLast loading={busy === 'delete'} onPress={onDelete} />
+            <AccountActionRow disabled={!!busy} label="Delete account" hint="Permanently remove your account and all saved conversations." destructive isLast loading={busy === 'delete'} onPress={onDelete} />
           </View>
 
           <View style={styles.sheetFooter}>
@@ -486,7 +528,7 @@ export function ProfileScreen() {
     refresh: refreshSettings, updateSettings } = useUserSettings(accessToken);
   const [activePanel, setActivePanel] = useState<SettingsPanelId | null>(null);
   useEffect(() => {
-    if (panel === 'goal' || panel === 'plan') {
+    if (panel === 'goal' || (!iosRelease && panel === 'plan')) {
       setActivePanel(panel);
       router.setParams({ panel: undefined });
     }
@@ -499,7 +541,7 @@ export function ProfileScreen() {
   const label = username ? `@${username}` : user?.email ?? 'signed in';
   const initials = (username ?? user?.email ?? 'MI').slice(0, 2).toUpperCase();
   const memberSince = user?.created_at
-    ? new Date(user.created_at).toLocaleDateString(undefined, { month: 'short', year: '2-digit' })
+    ? new Date(user.created_at).toLocaleDateString(undefined, { month: 'short', year: 'numeric' })
     : 'Now';
   const summaryReady = summary !== null && !summaryError;
   const settingsReady = !settingsLoading && !settingsLoadError;
@@ -546,15 +588,23 @@ export function ProfileScreen() {
       setAccountError('Stop and save your recording before deleting your account.'); return;
     }
     if (!await confirmAction('Delete your account?', 'This permanently deletes your account, conversations, transcripts, settings and recordings saved on this device. It cannot be undone.', 'Delete account', true)) return;
-    setAccountBusy('delete'); setAccountError(null); pauseUploads();
+    setAccountBusy('delete'); setAccountError(null);
+    let deleted = false;
     try {
+      await pauseUploads();
       await deleteAccount(accessToken);
-      await clearPendingRecordings(user.id);
-      await withdrawAIConsent(user.id);
-      await signOut();
+      deleted = true;
+      const cleaned = await cleanDeletedAccount(user.id).catch(() => false);
+      if (!cleaned) {
+        const message = 'Account deleted. Some local data could not be erased. Free some space and reopen Mirra. If storage was full, cleanup may need manual attention. To erase all local data, remove the app and its data after saving any other accounts’ pending recordings.';
+        if (Platform.OS === 'web') window.alert(message);
+        else Alert.alert('Local cleanup incomplete', message);
+      }
+      try { await signOut(user.id); }
+      catch { throw new Error('Account deleted. Sign out to finish removing this session from the device.'); }
       setAccountMenuOpen(false);
     } catch (err) { setAccountError(err instanceof Error ? err.message : 'Could not finish account deletion. Please try again.'); }
-    finally { unpauseUploads(); setAccountBusy(null); }
+    finally { unpauseUploads(deleted); setAccountBusy(null); }
   }
 
   return (
@@ -562,7 +612,7 @@ export function ProfileScreen() {
       onRefresh={() => { void refreshSummary(); void refreshSettings(); }} refreshing={summaryLoading || settingsLoading}>
       {/* Header */}
       <View style={styles.header}>
-        <Eyebrow>You</Eyebrow>
+        <Eyebrow accessibilityRole="header">You</Eyebrow>
         <Pressable
           onPress={() => {
             setAccountError(null);
@@ -597,6 +647,25 @@ export function ProfileScreen() {
         <StatPill value={memberSince} label="Member since" accent={colors.lavender} />
       </View>
 
+      {/* Settings */}
+      <View style={styles.settingsWrap}>
+        <Eyebrow style={{ marginBottom: 6 }}>Settings</Eyebrow>
+        <Card style={styles.settingsCard}>
+          <SettingRow label="Your conversation goal" disabled={!settingsReady} hint={settingsReady ? coachingGoalLabel(settings.coachingGoal) : settingsHint} onPress={() => setActivePanel('goal')} />
+          <SettingRow label="Voice & privacy" hint={settingsReady ? privacyHint(settings) : 'Recording and AI on this device'} onPress={() => setActivePanel('privacy')} />
+          <SettingRow label="Coaching tone" disabled={!settingsReady} hint={settingsReady ? toneLabel[settings.coachingTone] : settingsHint} onPress={() => setActivePanel('coaching')} />
+          <SettingRow label="Help & feedback" hint="Contact, issues, privacy" onPress={() => setActivePanel('help')} isLast />
+        </Card>
+      </View>
+
+      {iosRelease ? (
+        <View style={styles.planWrap}>
+          <Body style={styles.optionLabel}>{summaryReady
+            ? `${summary.remaining} debrief${summary.remaining === 1 ? '' : 's'} left this month`
+            : 'Monthly allowance unavailable'}</Body>
+          <Body style={styles.optionHint}>Your allowance resets on the first day of each month at 00:00 UTC. Saved conversations stay available.</Body>
+        </View>
+      ) : (
       <View style={styles.planWrap}>
         <LinearGradient colors={['#2E2A26', '#3D332B'] as const} start={{ x: 0, y: 0 }} end={{ x: 1, y: 1 }} style={styles.planCard}>
           <View style={styles.planHeading}>
@@ -618,24 +687,14 @@ export function ProfileScreen() {
           <Body style={styles.planNote}>Purchases are not available in this build.</Body>
         </LinearGradient>
       </View>
-
-      {/* Settings */}
-      <View style={styles.settingsWrap}>
-        <Eyebrow style={{ marginBottom: 6 }}>Settings</Eyebrow>
-        <Card style={styles.settingsCard}>
-          <SettingRow label="Your conversation goal" disabled={!settingsReady} hint={settingsReady ? coachingGoalLabel(settings.coachingGoal) : settingsHint} onPress={() => setActivePanel('goal')} />
-          <SettingRow label="Voice & privacy" disabled={!settingsReady} hint={settingsReady ? privacyHint(settings) : settingsHint} onPress={() => setActivePanel('privacy')} />
-          <SettingRow label="Coaching tone" disabled={!settingsReady} hint={settingsReady ? toneLabel[settings.coachingTone] : settingsHint} onPress={() => setActivePanel('coaching')} />
-          <SettingRow label="Help & feedback" hint="Contact, issues, privacy" onPress={() => setActivePanel('help')} isLast />
-        </Card>
-      </View>
+      )}
 
       <SettingsSheet
         panel={activePanel}
         settings={settings}
-        loading={activePanel !== 'plan' && (settingsLoading || !!settingsLoadError)}
+        loading={activePanel !== 'plan' && activePanel !== 'help' && (settingsLoading || !!settingsLoadError)}
         saving={activePanel !== 'plan' && settingsSaving}
-        error={activePanel === 'plan' ? null : settingsError}
+        error={activePanel === 'plan' || activePanel === 'help' ? null : settingsError}
         onClose={() => setActivePanel(null)}
         onChange={(patch) => {
           void updateSettings(patch);
@@ -645,7 +704,7 @@ export function ProfileScreen() {
       <View style={{ paddingHorizontal: 24, gap: 8 }}>
         <SettingRow label="Open-source notices" onPress={() => router.push('/licenses')} />
         {accountError && !accountMenuOpen ? <Body accessibilityRole="alert">{accountError}</Body> : null}
-        {[['Privacy Policy', PRIVACY_URL], ['Terms of Use', TERMS_URL]].map(([label, url]) => <SettingRow key={label} label={label} onPress={() => { void Linking.openURL(url); }} />)}
+        {[['Privacy Policy', PRIVACY_URL], ['Terms of Use', TERMS_URL]].map(([label, url]) => <SettingRow key={label} label={label} onPress={() => { void openInfo(url); }} />)}
       </View>
 
       <AccountMenu
@@ -682,7 +741,7 @@ export function ProfileScreen() {
 const styles = StyleSheet.create({
   planWrap: { paddingHorizontal: 22, paddingTop: 20 },
   planCard: { padding: 20, borderRadius: 22, gap: 14 },
-  planHeading: { flexDirection: 'row', alignItems: 'center', gap: 12 },
+  planHeading: { flexWrap: 'wrap', flexDirection: 'row', alignItems: 'center', gap: 12 },
   planEyebrow: { fontSize: 11, letterSpacing: 1.5, textTransform: 'uppercase', color: colors.terracottaSoft },
   planTitle: { fontSize: 29, lineHeight: 34, color: colors.paper },
   planPrice: { fontSize: 34, lineHeight: 38, color: colors.paper },
@@ -692,7 +751,7 @@ const styles = StyleSheet.create({
   planNote: { fontSize: 12, lineHeight: 18, color: colors.paper, textAlign: 'center' },
   planFeature: { flexDirection: 'row', alignItems: 'center', gap: 10 },
   header: { paddingHorizontal: 22, paddingTop: 4, flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' },
-  headerIconButton: { width: 36, height: 32, borderRadius: 16, alignItems: 'center', justifyContent: 'center' },
+  headerIconButton: { width: 44, height: 44, borderRadius: 16, alignItems: 'center', justifyContent: 'center' },
   identity: { paddingHorizontal: 22, paddingTop: 14, alignItems: 'center', gap: 12 },
   avatar: {
     alignItems: 'center', justifyContent: 'center',
@@ -701,34 +760,34 @@ const styles = StyleSheet.create({
   name: { fontSize: 28, lineHeight: 31, color: colors.ink },
   email: { fontSize: 12.5, color: colors.muted, marginTop: 4 },
   tagline: { fontSize: 13.5, color: colors.ink2, lineHeight: 20, maxWidth: 280, marginTop: 2, textAlign: 'center' },
-  stats: { paddingHorizontal: 22, paddingTop: 18, flexDirection: 'row', gap: 10 },
-  statPill: { flex: 1, paddingVertical: 14, paddingHorizontal: 12, backgroundColor: colors.card, borderRadius: 16, alignItems: 'center' },
-  statLabel: { fontSize: 10.5, color: colors.muted, letterSpacing: 0.8, textTransform: 'uppercase', marginTop: 6 },
+  stats: { paddingHorizontal: 20, paddingTop: 22, flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
+  statPill: { flexGrow: 1, flexBasis: 92, paddingVertical: 14, paddingHorizontal: 5, backgroundColor: colors.card, borderRadius: 16, alignItems: 'center' },
+  statLabel: { fontSize: 10.5, lineHeight: 16, letterSpacing: 0.6, textTransform: 'uppercase', color: colors.muted, textAlign: 'center', marginTop: 6 },
 
   settingsWrap: { paddingHorizontal: 22, paddingTop: 20 },
   settingsCard: { paddingVertical: 4, paddingHorizontal: 16 },
   settingRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', paddingVertical: 14 },
   settingPressed: { opacity: 0.7 },
   settingBorder: { borderBottomWidth: 1, borderBottomColor: colors.hairline2 },
-  settingLabel: { fontSize: 14.5, color: colors.ink },
-  settingHint: { fontSize: 11.5, color: colors.muted, marginTop: 2 },
+  settingLabel: { fontSize: 16, color: colors.ink },
+  settingHint: { fontSize: 13, lineHeight: 19, color: colors.muted, marginTop: 4 },
   sheetScrim: { flex: 1, justifyContent: 'flex-end', backgroundColor: 'rgba(42,37,32,0.24)' },
-  sheet: { backgroundColor: colors.paper, borderTopLeftRadius: 24, borderTopRightRadius: 24, paddingHorizontal: 20, paddingTop: 10, paddingBottom: 28 },
+  sheet: { paddingBottom: 44, backgroundColor: colors.paper, borderTopLeftRadius: 24, borderTopRightRadius: 24, paddingHorizontal: 20, paddingTop: 10 },
   sheetGrabber: { alignSelf: 'center', width: 42, height: 4, borderRadius: 2, backgroundColor: 'rgba(42,37,32,0.16)', marginBottom: 14 },
   sheetHeader: { flexDirection: 'row', alignItems: 'flex-start', justifyContent: 'space-between', gap: 14 },
   sheetTitleCluster: { flex: 1, minWidth: 0, flexDirection: 'row', alignItems: 'center', gap: 10 },
-  sheetBackButton: { width: 34, height: 34, borderRadius: 17, alignItems: 'center', justifyContent: 'center', backgroundColor: 'rgba(42,37,32,0.06)' },
+  sheetBackButton: { width: 44, height: 44, borderRadius: 22, alignItems: 'center', justifyContent: 'center', backgroundColor: 'rgba(42,37,32,0.06)' },
   sheetTitle: { fontSize: 24, lineHeight: 28, color: colors.ink, marginTop: 4 },
-  closeButton: { paddingHorizontal: 12, paddingVertical: 8, borderRadius: 999, backgroundColor: colors.card },
-  closeText: { fontSize: 12.5, color: colors.ink2, fontFamily: fonts.bodyMedium },
+  closeButton: { minHeight: 44, justifyContent: 'center', paddingHorizontal: 14, paddingVertical: 8, borderRadius: 999, backgroundColor: colors.card },
+  closeText: { fontSize: 15, color: colors.ink2, fontFamily: fonts.bodyMedium },
   sheetLoading: { paddingVertical: 36, alignItems: 'center' },
   sheetBody: { paddingTop: 16, gap: 12 },
   sheetFooter: { minHeight: 22, paddingTop: 10 },
   switchRow: { flexDirection: 'row', alignItems: 'center', gap: 14, paddingVertical: 8 },
   optionBlock: { gap: 8, paddingTop: 4 },
   optionCaption: { fontSize: 11, color: colors.muted, letterSpacing: 1, textTransform: 'uppercase', fontFamily: fonts.bodyMedium },
-  optionLabel: { fontSize: 14.5, color: colors.ink, lineHeight: 19 },
-  optionHint: { fontSize: 11.5, color: colors.muted, marginTop: 2, lineHeight: 16 },
+  optionLabel: { fontSize: 16, color: colors.ink, lineHeight: 22 },
+  optionHint: { fontSize: 13, color: colors.muted, marginTop: 3, lineHeight: 19 },
   scheduleSettingList: { borderTopWidth: 1, borderBottomWidth: 1, borderColor: colors.hairline2 },
   scheduleSettingRow: { minHeight: 48, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 12, paddingVertical: 12 },
   scheduleSettingBorder: { borderBottomWidth: 1, borderBottomColor: colors.hairline2 },
@@ -744,18 +803,18 @@ const styles = StyleSheet.create({
   choiceRowSelected: { borderColor: 'rgba(208,136,102,0.55)', backgroundColor: 'rgba(208,136,102,0.10)' },
   choiceLabelSelected: { color: colors.terracotta },
   factBox: { padding: 14, borderRadius: 14, backgroundColor: 'rgba(151,168,135,0.14)', marginTop: 4 },
-  factTitle: { fontSize: 13, color: colors.ink, fontFamily: fonts.bodyMedium },
-  factText: { fontSize: 12, color: colors.ink2, lineHeight: 18, marginTop: 3 },
+  factTitle: { fontSize: 15, color: colors.ink, fontFamily: fonts.bodySemibold },
+  factText: { fontSize: 14, color: colors.ink2, lineHeight: 21, marginTop: 5 },
   helpAction: { flexDirection: 'row', alignItems: 'center', gap: 12, paddingVertical: 13, borderBottomWidth: 1, borderBottomColor: colors.hairline2 },
   menuScrim: { flex: 1, justifyContent: 'flex-end', backgroundColor: 'rgba(42,37,32,0.22)' },
-  accountMenu: { backgroundColor: colors.paper, borderTopLeftRadius: 24, borderTopRightRadius: 24, paddingHorizontal: 20, paddingTop: 10, paddingBottom: 28 },
+  accountMenu: { backgroundColor: colors.paper, borderTopLeftRadius: 24, borderTopRightRadius: 24, paddingHorizontal: 20, paddingTop: 10, paddingBottom: 44 },
   accountMenuSubtext: { fontSize: 12, color: colors.muted, marginTop: 4, lineHeight: 17 },
   accountActionList: { marginTop: 16, borderTopWidth: 1, borderTopColor: colors.hairline2 },
-  accountAction: { flexDirection: 'row', alignItems: 'center', gap: 12, paddingVertical: 14 },
+  accountAction: { minHeight: 46, flexDirection: 'row', alignItems: 'center', gap: 12, paddingVertical: 14 },
   accountActionBorder: { borderBottomWidth: 1, borderBottomColor: colors.hairline2 },
   accountActionLabel: { fontSize: 14.5, color: colors.ink, fontFamily: fonts.bodyMedium, lineHeight: 19 },
   accountActionDanger: { color: colors.terracotta },
-  accountActionHint: { fontSize: 11.5, color: colors.muted, marginTop: 2, lineHeight: 16 },
+  accountActionHint: { fontSize: 13, color: colors.muted, marginTop: 3, lineHeight: 19 },
   saveState: { fontSize: 11.5, color: colors.muted },
   errorText: { fontSize: 11.5, color: colors.terracotta, lineHeight: 16 },
   footer: { paddingHorizontal: 22, paddingTop: 14, alignItems: 'center' },

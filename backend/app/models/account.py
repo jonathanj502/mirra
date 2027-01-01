@@ -15,3 +15,4 @@ class AccountExport(BaseModel):
     debriefs: list[Debrief]
     deleted_conversation_ids: list[str]
     pending_recordings: list[dict] = Field(default_factory=list)
+    completed_upload_receipts: list[dict] = Field(default_factory=list)

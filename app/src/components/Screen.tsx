@@ -5,21 +5,24 @@ import React from 'react';
 import { View, ScrollView, StyleSheet, Pressable, RefreshControl } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { colors } from '@/theme/tokens';
+import { RecordingBar } from './RecordingBar';
 import { Body } from './Typography';
 
 interface ScreenProps {
   children: React.ReactNode;
   topOffset?: number;
   tabBar?: React.ReactNode;
+  recordingControls?: boolean;
   error?: string | null;
   onRefresh?: () => void;
   refreshing?: boolean;
 }
 
-export function Screen({ children, topOffset = 50, tabBar, error, onRefresh, refreshing = false }: ScreenProps) {
+export function Screen({ children, topOffset = 50, tabBar, recordingControls = true, error, onRefresh, refreshing = false }: ScreenProps) {
   const insets = useSafeAreaInsets();
   return (
-    <View style={styles.root}>
+    <View style={[styles.root, { paddingTop: insets.top }]}>
+      {recordingControls ? <RecordingBar /> : null}
       <ScrollView
         keyboardShouldPersistTaps="handled"
         keyboardDismissMode="on-drag"
@@ -27,8 +30,9 @@ export function Screen({ children, topOffset = 50, tabBar, error, onRefresh, ref
         showsVerticalScrollIndicator={false}
         refreshControl={onRefresh ? <RefreshControl refreshing={refreshing} onRefresh={onRefresh} tintColor={colors.terracotta} /> : undefined}
         contentContainerStyle={{
-          paddingTop: insets.top + Math.max(0, topOffset - 44),
-          paddingBottom: 120 + insets.bottom,
+          paddingTop: Math.max(0, topOffset - 44),
+          paddingBottom: 32 + insets.bottom,
+          width: '100%', maxWidth: 660, alignSelf: 'center',
         }}
       >
         {error ? (

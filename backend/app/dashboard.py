@@ -105,9 +105,23 @@ def _metadata(row: dict) -> dict:
     return value if isinstance(value, dict) else {}
 
 
+def _conversation_time(row: dict) -> datetime:
+    """An offline clip belongs to the week it was recorded, even if uploaded later."""
+    saved = _parse_datetime(row["created_at"])
+    started = _metadata(row).get("started_at")
+    if isinstance(started, str):
+        try:
+            captured = _parse_datetime(started)
+            if captured <= saved:
+                return captured
+        except (ValueError, OverflowError):
+            pass
+    return saved
+
+
 def title_for(row: dict) -> str:
     title = _metadata(row).get("title")
-    if isinstance(title, str) and title.strip():
+    if isinstance(title, str) and title.strip() and title != "Recorded conversation":
         return title.strip()
     observation = str(row.get("observation") or "").strip()
     return re.split(r"[.!?]", observation)[0].strip() or "Conversation debrief"
@@ -196,7 +210,7 @@ def conversation_item(row: dict) -> ConversationListItem:
     return ConversationListItem(
         id=UUID(str(row["id"])),
         title=title_for(row),
-        created_at=_parse_datetime(row["created_at"]),
+        created_at=_conversation_time(row),
         duration_minutes=_duration(row),
         talk_listen_percent=talk_listen_percent(row),
         question_count=_question_count(row),
@@ -242,13 +256,13 @@ def build_progress(rows: list[dict], max_weeks: int = 8) -> ProgressResponse:
     now = datetime.now(timezone.utc)
     grouped: dict[datetime, list[dict]] = defaultdict(list)
     for row in rows:
-        grouped[_week_start(_parse_datetime(row["created_at"]))].append(row)
+        grouped[_week_start(_conversation_time(row))].append(row)
 
     current_start = _week_start(now)
     starts = sorted(set(grouped.keys()) | {current_start}, reverse=True)[:max_weeks]
     weeks: list[ProgressWeek] = []
     for start in starts:
-        week_rows = sorted(grouped.get(start, []), key=lambda row: _parse_datetime(row["created_at"]), reverse=True)
+        week_rows = sorted(grouped.get(start, []), key=_conversation_time, reverse=True)
         daily = [0.0] * 7
         daily_questions = [0] * 7
         daily_open_questions = [0] * 7
@@ -256,7 +270,7 @@ def build_progress(rows: list[dict], max_weeks: int = 8) -> ProgressResponse:
         daily_interruptions = [0] * 7
         daily_offsets: list[list[int]] = [[] for _ in range(7)]
         for row in week_rows:
-            dt = _parse_datetime(row["created_at"])
+            dt = _conversation_time(row)
             daily[dt.weekday()] += _duration(row)
             daily_questions[dt.weekday()] += _question_count(row)
             daily_open_questions[dt.weekday()] += _open_question_count(row)

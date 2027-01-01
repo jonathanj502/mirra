@@ -1,9 +1,7 @@
-// Floating glass bottom tab bar — the custom bar from screens-shared.jsx.
-// Presentational: pass the active tab id and an onPress(id) handler.
 import React from 'react';
-import { View, Pressable, StyleSheet, Platform } from 'react-native';
-import { BlurView } from 'expo-blur';
+import { View, Pressable, StyleSheet } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import { useRecordAudio } from '@/hooks/useRecordAudio';
 import { Body } from './Typography';
 import { Icon } from './Icon';
 import { colors, fonts, floatShadow } from '@/theme/tokens';
@@ -27,75 +25,56 @@ export function FloatingTabBar({
   onPress: (id: TabId) => void;
 }) {
   const insets = useSafeAreaInsets();
-  const bottom = Platform.OS === 'ios' ? Math.max(insets.bottom, 16) : 18;
+  const { isRecording, isRecordingPaused, hasUnsavedRecording } = useRecordAudio();
+  const recordLabel = isRecordingPaused ? 'Paused' : isRecording ? 'Recording' : hasUnsavedRecording ? 'Save again' : 'Record';
+  const bottom = Math.max(insets.bottom, 18);
 
   return (
-    <View style={[styles.wrap, { bottom }]} pointerEvents="box-none">
-      <BlurView intensity={24} tint="light" style={styles.blur}>
-        <View style={styles.inner}>
-          {TABS.map((t) => {
-            const isActive = t.id === active;
-            const tint = isActive ? colors.terracotta : INACTIVE;
-            return (
-              <Pressable
-                key={t.id}
-                accessibilityRole="tab"
-                accessibilityLabel={t.label}
-                aria-selected={isActive}
-                onPress={() => onPress(t.id)}
-                style={styles.tab}
-                hitSlop={8}
+    <View style={[styles.wrap, { paddingBottom: bottom }]}>
+      <View accessibilityRole="tablist" style={styles.inner}>
+        {TABS.map((t) => {
+          const isActive = t.id === active;
+          const label = t.id === 'home' ? recordLabel : t.label;
+          const tint = t.id === 'home' && isRecording && !isRecordingPaused ? colors.coral : isActive ? colors.terracotta : INACTIVE;
+          return (
+            <Pressable
+              key={t.id}
+              accessibilityRole="tab"
+              accessibilityLabel={t.id === 'home' && label !== t.label ? 'Record, ' + label : label}
+              accessibilityState={{ selected: isActive }} aria-selected={isActive}
+              onPress={() => onPress(t.id)}
+              style={({ pressed }) => [styles.tab, pressed && { opacity: 0.65 }]}
+            >
+              <t.Glyph color={tint} size={22} />
+              <Body
+                numberOfLines={1}
+                adjustsFontSizeToFit
+                maxFontSizeMultiplier={1.3}
+                style={[
+                  styles.label,
+                  { color: tint, fontFamily: isActive ? fonts.bodySemibold : fonts.bodyMedium },
+                ]}
               >
-                <t.Glyph color={tint} size={22} />
-                <Body
-                  style={[
-                    styles.label,
-                    { color: tint, fontFamily: isActive ? fonts.bodySemibold : fonts.bodyMedium },
-                  ]}
-                >
-                  {t.label}
-                </Body>
-              </Pressable>
-            );
-          })}
-        </View>
-      </BlurView>
+                {label}
+              </Body>
+            </Pressable>
+          );
+        })}
+      </View>
     </View>
   );
 }
 
 const styles = StyleSheet.create({
-  wrap: {
-    position: 'absolute',
-    left: 12,
-    right: 12,
-    borderRadius: 28,
+  wrap: { paddingHorizontal: 12, paddingTop: 4, backgroundColor: colors.paper },
+  inner: {
+    width: '100%', maxWidth: 636, alignSelf: 'center',
+    backgroundColor: colors.card, borderRadius: 28,
+    paddingVertical: 10, paddingHorizontal: 12,
+    flexDirection: 'row', alignItems: 'center',
+    borderWidth: StyleSheet.hairlineWidth, borderColor: colors.hairline2,
     ...floatShadow,
   },
-  blur: {
-    borderRadius: 28,
-    overflow: 'hidden',
-  },
-  inner: {
-    backgroundColor: 'rgba(251,246,234,0.82)',
-    borderRadius: 28,
-    paddingVertical: 10,
-    paddingHorizontal: 12,
-    flexDirection: 'row',
-    justifyContent: 'space-around',
-    alignItems: 'center',
-    borderWidth: StyleSheet.hairlineWidth,
-    borderColor: 'rgba(42,37,32,0.06)',
-  },
-  tab: {
-    alignItems: 'center',
-    gap: 3,
-    minWidth: 56,
-    minHeight: 44,
-    justifyContent: 'center',
-  },
-  label: {
-    fontSize: 10,
-    letterSpacing: 0.4,
-  },
+  tab: { flex: 1, minHeight: 44, alignItems: 'center', gap: 3, justifyContent: 'center' },
+  label: { maxWidth: '100%', fontSize: 10, letterSpacing: 0.4, textAlign: 'center' },
 });

@@ -1,5 +1,5 @@
 // Insights · single conversation deep-dive.
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useCallback, useMemo, useRef, useState } from 'react';
 import { Alert, Platform, View, Pressable, StyleSheet, useWindowDimensions } from 'react-native';
 import { useLocalSearchParams, useRouter } from 'expo-router';
 import { Screen } from '@/components/Screen';
@@ -12,9 +12,10 @@ import { ReflectCTA } from '@/components/ReflectCTA';
 import { Donut, RadarChart, TurnOffsetChart, EnergyWave } from '@/components/charts';
 import { FillerBars, OffsetZoneLegend } from '@/components/meters';
 import { colors, fonts } from '@/theme/tokens';
-import { useDebriefs, toConversationListItem } from '@/hooks/useDebriefs';
+import { useAuthedFetch } from '@/hooks/useAuthedFetch';
+import { toConversationListItem } from '@/hooks/useDebriefs';
 import { useAuth } from '@/auth/AuthContext';
-import { deleteDebrief, fetchDebrief } from '@/api/client';
+import { deleteDebrief, fetchDebrief, fetchDebriefs } from '@/api/client';
 import { friendlyErrorMessage } from '@/api/http';
 import { DebriefCard } from '@/models/debrief';
 import { talkListenPercent } from '@/utils/talkListen';
@@ -49,41 +50,138 @@ function QBar({ label, value, color, sub, max }: { label: string; value: number;
   );
 }
 
+// Limit the amount of text mounted at once for all-day recordings. Prefer
+// complete speaker turns and keep long turns readable without losing text.
+export function transcriptPages(text: string) {
+  const pages: string[] = [];
+  for (let start = 0; start < text.length;) {
+    let end = Math.min(start + 2400, text.length);
+    if (end < text.length) {
+      const line = text.lastIndexOf('\n', end - 1);
+      const space = text.lastIndexOf(' ', end - 1);
+      if (line > start + 1200) end = line + 1;
+      else if (space > start + 1200) end = space + 1;
+      else if (/[\uD800-\uDBFF]/.test(text[end - 1])) end--;
+    }
+    pages.push(text.slice(start, end));
+    start = end;
+  }
+  return pages;
+}
+
+// Convert Postgres character offsets to JS indices without copying the entire
+// transcript into an array of Unicode code points.
+export function locatePassage(text: string, offset: number, length: number) {
+  if (!Number.isSafeInteger(offset) || offset < 0 || offset >= text.length ||
+      !Number.isSafeInteger(length) || length < 1 || length > 120) return null;
+  let start = 0;
+  let i = 0;
+  let index = 0;
+  for (const char of text) {
+    if (i === offset) start = index;
+    index += char.length;
+    if (++i === offset + length) {
+      let from = Math.max(0, start - 85);
+      let to = Math.min(text.length, index + 135);
+      // Prefer whole turns, never a spare speaker label. For one long
+      // turn, stop at a complete word if one fits in the bounded window.
+      if (from < 32) from = 0;
+      else if (text[from - 1] !== '\n') {
+        const lead = text.slice(from, start);
+        const line = lead.indexOf('\n');
+        const word = lead.search(/\s/);
+        if (line >= 0) from += line + 1;
+        else {
+          // The left edge itself may fall inside "Speaker part2_B: ".
+          // Look back at most one label, even on a full-day transcript.
+          const edge = Math.max(0, from - 80);
+          const turn = edge + text.slice(edge, from).lastIndexOf('\n') + 1;
+          const label = /^Speaker [^:\n]{1,64}: ?/.exec(text.slice(turn, start));
+          if (label && turn + label[0].length > from) from = turn;
+          else if (!/\s/.test(text[from - 1]) && word >= 0 && word < 24) from += word + 1;
+        }
+      }
+      if (to < text.length && text[to] !== '\n') {
+        const tail = text.slice(index, to);
+        const line = tail.lastIndexOf('\n');
+        const word = tail.lastIndexOf(' ');
+        if (line >= 0) to = index + line;
+        else if (!/\s/.test(text[to]) && word > 90) to = index + word;
+      }
+      if (from && /[\uDC00-\uDFFF]/.test(text[from])) from--;
+      if (to < text.length && /[\uDC00-\uDFFF]/.test(text[to])) to++;
+      const prefix = from && text[from - 1] !== '\n' ? '…' : '';
+      const suffix = to < text.length && text[to] !== '\n' ? '…' : '';
+      return { start, before: prefix + text.slice(from, start), match: text.slice(start, index),
+        after: text.slice(index, to).trimEnd() + suffix };
+    }
+  }
+  return null;
+}
+
+function Transcript({ debrief, passage, length }: { debrief: DebriefCard; passage?: string; length?: string }) {
+  const [open, setOpen] = useState(false);
+  const [selectedPage, setPage] = useState<number | null>(null);
+  const hit = useMemo(() => locatePassage(debrief.transcript ?? '', Number(passage), Number(length)), [debrief.transcript, passage, length]);
+  const pages = useMemo(() => open ? transcriptPages(debrief.transcript ?? '') : [], [open, debrief.transcript]);
+  const matchPage = useMemo(() => {
+    if (!hit) return 0;
+    let end = 0;
+    return Math.max(0, pages.findIndex(chunk => (end += chunk.length) > hit.start));
+  }, [hit, pages]);
+  const page = Math.min(selectedPage ?? matchPage, Math.max(0, pages.length - 1));
+  if (!debrief.transcript?.trim()) return null;
+  const speaker = (debrief.stats.metadata.diarization as { user_speaker?: unknown } | undefined)?.user_speaker;
+  return (
+    <View style={styles.transcript}>
+      {hit && <View style={styles.match}>
+        <Eyebrow style={{ color: colors.sage }}>Matching passage</Eyebrow>
+        <Body selectable style={styles.transcriptText}>{hit.before}<Body style={styles.marked}>{hit.match}</Body>{hit.after}</Body>
+      </View>}
+      <Pressable accessibilityRole="button" accessibilityState={{ expanded: open }} onPress={() => setOpen(!open)}
+        style={styles.transcriptButton}>
+        <Body style={{ color: colors.terracotta }}>{open ? 'Hide transcript' : hit ? 'Read in context' : 'Read saved transcript'}</Body>
+      </Pressable>
+      {open ? (
+        <>
+          <Body style={styles.meta}>Speaker labels are estimates and may change during a long recording.
+            {typeof speaker === 'string' ? ` Mirra used Speaker ${speaker} for your stats.` : ''}</Body>
+          {pages.length > 1 ? (
+            <View style={styles.transcriptNav}>
+              <Pressable accessibilityRole="button" style={styles.transcriptButton} disabled={!page} onPress={() => setPage(page - 1)}>
+                <Body style={{ color: page ? colors.terracotta : colors.muted }}>Previous</Body>
+              </Pressable>
+              <Body accessibilityLiveRegion="polite">{page + 1} / {pages.length}</Body>
+              <Pressable accessibilityRole="button" style={styles.transcriptButton} disabled={page >= pages.length - 1} onPress={() => setPage(page + 1)}>
+                <Body style={{ color: page < pages.length - 1 ? colors.terracotta : colors.muted }}>Next</Body>
+              </Pressable>
+            </View>
+          ) : null}
+          <Body selectable style={styles.transcriptText}>{pages[page]}</Body>
+        </>
+      ) : null}
+    </View>
+  );
+}
+
 export function AnalyticsScreen() {
   const { width } = useWindowDimensions();
   const chartWidth = Math.min(300, Math.max(120, width - 96));
   const router = useRouter();
-  const { id } = useLocalSearchParams<{ id?: string }>();
+  const { id, passage, length } = useLocalSearchParams<{ id?: string; passage?: string; length?: string }>();
   const { accessToken } = useAuth();
-  const { debriefs, loading } = useDebriefs();
-  const [remoteDebrief, setRemoteDebrief] = useState<DebriefCard | null>(null);
+  const fetchSelected = useCallback(async (token: string) => {
+    const target = id ?? (await fetchDebriefs(token))[0]?.id;
+    return target ? fetchDebrief(token, target) : null;
+  }, [id]);
+  const { data, loading, error, refresh } = useAuthedFetch<DebriefCard | null>(
+    fetchSelected, null, 'Could not load this conversation.'
+  );
+  const selected = data && (!id || data.id === id) ? data : null;
+  const goBack = () => router.canGoBack() ? router.back() : router.replace('/');
   const [deleting, setDeleting] = useState(false);
   const [deleteError, setDeleteError] = useState<string | null>(null);
   const deleteInFlight = useRef(false);
-  const localDebrief = debriefs.find((d) => d.id === id) ?? null;
-
-  useEffect(() => {
-    let mounted = true;
-    setRemoteDebrief(null);
-    if (!id || localDebrief || !accessToken) return;
-
-    fetchDebrief(accessToken, id)
-      .then((debrief) => {
-        if (mounted) setRemoteDebrief(debrief);
-      })
-      .catch(() => {
-        if (mounted) setRemoteDebrief(null);
-      });
-
-    return () => {
-      mounted = false;
-    };
-  }, [accessToken, id, localDebrief]);
-
-  const selected = id
-    ? localDebrief ?? (remoteDebrief?.id === id ? remoteDebrief : null)
-    : debriefs[0] ?? null;
-
   async function removeConversation(conversationId: string) {
     if (deleteInFlight.current || !accessToken) return;
     deleteInFlight.current = true;
@@ -116,16 +214,16 @@ export function AnalyticsScreen() {
 
   if (!selected) {
     return (
-      <Screen topOffset={50}>
+      <Screen topOffset={50} error={error} onRefresh={refresh} refreshing={loading}>
         <View style={styles.header}>
-          <Pressable onPress={() => router.back()} hitSlop={8}><Icon.back color={colors.muted} /></Pressable>
+          <Pressable accessibilityRole="button" accessibilityLabel="Go back" onPress={goBack} style={{ width: 44, height: 44, justifyContent: 'center' }}><Icon.back color={colors.muted} /></Pressable>
           <Eyebrow>Conversation</Eyebrow>
           <View style={{ width: 44 }} />
         </View>
         <View style={styles.emptyState}>
-          <SerifItalic style={styles.emptyTitle}>{loading ? 'Loading conversation.' : 'No conversation selected.'}</SerifItalic>
+          <SerifItalic style={styles.emptyTitle}>{loading ? 'Loading conversation.' : error ? 'Conversation unavailable.' : 'No conversation selected.'}</SerifItalic>
           <Body style={styles.emptyBody}>
-            {loading ? 'Mirra is checking your saved debriefs.' : 'Record or import a conversation, then open it from Insights.'}
+            {loading ? 'Mirra is checking your saved debriefs.' : error ? 'Try again or go back to your saved conversations.' : 'Record or import a conversation, then open it from Insights.'}
           </Body>
         </View>
       </Screen>
@@ -163,13 +261,13 @@ export function AnalyticsScreen() {
   const lsmScore = selected.stats.lsmScore;
   const lsmUserValues = LSM_AXES.map((axis) => selected.stats.lsmDimensionsUser[axis.key] ?? 0);
   const lsmReferenceValues = LSM_AXES.map((axis) => selected.stats.lsmDimensionsReference[axis.key] ?? 0);
-  const goTab = (id: TabId) => router.navigate(TAB_HREF[id]);
+  const goTab = (id: TabId) => router.dismissTo(TAB_HREF[id]);
 
   return (
-    <Screen topOffset={50} error={deleteError} tabBar={<FloatingTabBar active="insights" onPress={goTab} />}>
+    <Screen topOffset={50} error={deleteError || error} onRefresh={refresh} refreshing={loading} tabBar={<FloatingTabBar active="insights" onPress={goTab} />}>
       {/* Header */}
       <View style={styles.header}>
-        <Pressable onPress={() => router.back()} hitSlop={8}><Icon.back color={colors.muted} /></Pressable>
+        <Pressable accessibilityRole="button" accessibilityLabel="Go back" onPress={goBack} style={{ width: 44, height: 44, justifyContent: 'center' }}><Icon.back color={colors.muted} /></Pressable>
         <Eyebrow>Conversation</Eyebrow>
         <Pressable
           onPress={confirmDelete}
@@ -184,12 +282,14 @@ export function AnalyticsScreen() {
       </View>
 
       <View style={styles.titleBlock}>
-        <Serif style={styles.bigTitle}>
+        <Serif accessibilityRole="header" style={styles.bigTitle}>
           {title}
         </Serif>
         <Body style={styles.meta}>{meta}</Body>
-        <Body style={{ color: colors.muted, fontSize: 12, lineHeight: 18, marginTop: 10 }}>Estimates, not a judgment. Mirra assumes the loudest speaker is you; check that this matches your conversation.</Body>
+        <Body style={{ color: colors.muted, fontSize: 12, lineHeight: 18, marginTop: 10 }}>Mirra estimates which voice is yours from recording volume. Check the speaker labels before relying on these stats.</Body>
       </View>
+
+      {passage != null && <Transcript key={`${selected.id}:${passage}:${length}`} debrief={selected} passage={passage} length={length} />}
 
       {/* Warm reflection */}
       <View style={styles.reflectWrap}>
@@ -202,9 +302,11 @@ export function AnalyticsScreen() {
           <Body style={{ color: colors.muted, marginTop: 12 }}>{pattern}</Body>
           <Eyebrow style={{ marginTop: 18, marginBottom: 6 }}>One thing to try</Eyebrow>
           <SerifItalic style={[styles.reflectText, { color: colors.terracotta }]}>{next}</SerifItalic>
-          <ReflectCTA subject={title.toLowerCase()} onPress={() => router.push({ pathname: '/reflect', params: selected ? { id: selected.id } : {} })} />
+          <ReflectCTA subject={title} onPress={() => router.push({ pathname: '/reflect', params: { id: selected.id } })} />
         </Card>
       </View>
+
+      {passage == null && <Transcript key={selected.id} debrief={selected} />}
 
       {/* Patterns */}
       <View style={styles.patterns}>
@@ -400,10 +502,16 @@ export function AnalyticsScreen() {
 }
 
 const styles = StyleSheet.create({
+  match: { padding: 16, backgroundColor: colors.card, borderWidth: 1, borderColor: colors.hairline, borderRadius: 18 },
+  marked: { backgroundColor: colors.sand, fontFamily: fonts.bodySemibold },
   header: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', paddingHorizontal: 18, paddingTop: 4 },
   emptyState: { paddingHorizontal: 26, paddingTop: 80, alignItems: 'center' },
   emptyTitle: { color: colors.ink, fontSize: 24, lineHeight: 28, textAlign: 'center' },
   emptyBody: { color: colors.muted, fontSize: 13.5, lineHeight: 20, textAlign: 'center', marginTop: 10, maxWidth: 280 },
+  transcript: { marginHorizontal: 22, marginTop: 10 },
+  transcriptText: { color: colors.ink2, fontSize: 15, lineHeight: 24, marginTop: 10 },
+  transcriptButton: { minHeight: 44, justifyContent: 'center' },
+  transcriptNav: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' },
   titleBlock: { paddingHorizontal: 22, paddingTop: 16, paddingBottom: 6 },
   bigTitle: { fontSize: 30, lineHeight: 32, color: colors.ink },
   meta: { fontSize: 12, color: colors.muted, marginTop: 6, letterSpacing: 0.4 },
@@ -412,7 +520,7 @@ const styles = StyleSheet.create({
   patterns: { paddingHorizontal: 18, paddingTop: 18 },
   patternsHead: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'baseline', marginBottom: 10 },
   tapHint: { fontSize: 10.5, color: colors.muted, letterSpacing: 0.6 },
-  rowCenter: { flexDirection: 'row', alignItems: 'center', gap: 18 },
+  rowCenter: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: 18 },
   pipNote: { fontSize: 11.5, color: colors.muted, marginTop: 2 },
 
   // Questions

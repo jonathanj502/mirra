@@ -1,25 +1,33 @@
-const { isIP } = require('node:net');
+const { productionErrors, iosIdentifier, verifyBundle } = require('./production-config.cjs');
 
 // Match Expo's .env loading for local checks. EAS supplies production variables.
 process.env.NODE_ENV = 'production';
 require('@expo/env').load(process.cwd());
 
-for (const name of ['EXPO_PUBLIC_MIRRA_BACKEND_URL', 'EXPO_PUBLIC_SUPABASE_URL', 'EXPO_PUBLIC_WEBSITE_URL']) {
-  let url;
-  try { url = new URL(process.env[name]); } catch {}
-  const host = url?.hostname.replace(/\.$/, '') ?? '';
-  if (!url || url.protocol !== 'https:' || url.username || url.password || url.search || url.hash
-    || !host.includes('.') || isIP(host) || host.startsWith('[')
-    || /\.(localhost|local|internal|test|invalid|example)$/.test(host)) {
-    throw new Error(`${name} must be a public HTTPS URL for the production build.`);
+const errors = productionErrors(process.env);
+if (errors.length) throw new Error(errors.join('\n'));
+require('./query-parser.cjs').prepareQueryParser(true);
+if (process.platform === 'darwin' && process.env.PLATFORM_NAME?.startsWith('iphone')) {
+  require('./ios-audio.cjs').prepareIOSAudio(undefined, true);
+}
+if (process.env.PLATFORM_NAME === 'iphoneos' && process.env.ACTION === 'install') {
+  const expected = iosIdentifier(process.env, require('../app.json').expo.ios?.bundleIdentifier);
+  if (process.env.PRODUCT_BUNDLE_IDENTIFIER !== expected) {
+    throw new Error('The iPhone archive has a different bundle identifier. Regenerate the native project with the registered ID.');
   }
 }
 
-const key = process.env.EXPO_PUBLIC_SUPABASE_ANON_KEY ?? '';
-let role;
-try { role = JSON.parse(Buffer.from(key.split('.')[1], 'base64url').toString()).role; } catch {}
-if (!key.startsWith('sb_publishable_') && role !== 'anon') {
-  throw new Error('EXPO_PUBLIC_SUPABASE_ANON_KEY must be a Supabase publishable or anon key.');
+if (process.argv[2]) {
+  const { readFileSync, readdirSync, statSync } = require('node:fs');
+  const { join } = require('node:path');
+  let file = process.argv[2];
+  if (statSync(file).isDirectory()) {
+    const entries = readdirSync(file).filter(name => /^entry-[\w-]+\.(hbc|js)$/.test(name));
+    if (entries.length !== 1) throw new Error('Expected a single clean iOS export.');
+    file = join(file, entries[0]);
+  }
+  verifyBundle(readFileSync(file), process.env);
+  console.log('The iOS bundle matches all four public settings.');
 }
 
 console.log('Production endpoint and public-key configuration passed. Live connectivity still needs verification.');

@@ -43,12 +43,13 @@ jobs:
         working-directory: app
       - run: npm run typecheck && node --test tests/*.test.mjs
         working-directory: app
+      - run: python3 app/tests/test_iphone_artifact.py
       - run: node website/build.mjs && node --test website/*.test.mjs
       - run: npx expo export --platform all --output-dir dist
         working-directory: app
         env:
           EXPO_PUBLIC_SUPABASE_URL: https://example.supabase.co
-          EXPO_PUBLIC_SUPABASE_ANON_KEY: sb_publishable_build_placeholder
+          EXPO_PUBLIC_SUPABASE_ANON_KEY: sb_publishable_XXXXXXXXXXXXXXXXXXXXXXXXXXXXXXX
           EXPO_PUBLIC_MIRRA_BACKEND_URL: https://api.mirra.app
           EXPO_PUBLIC_WEBSITE_URL: https://mirra.app
       - run: npx expo prebuild --no-install
@@ -68,14 +69,10 @@ jobs:
         with:
           python-version: '3.11'
       - run: sudo apt-get update && sudo apt-get install -y ffmpeg libsndfile1
-      - run: pip install torch==2.12.1 torchaudio==2.11.0 --index-url https://download.pytorch.org/whl/cpu
       - run: |
           pip install uv==0.11.3
-          uv export --frozen --extra dev --no-emit-project --no-hashes --no-emit-package torch --no-emit-package torchaudio \
-            | sed '/^nvidia-/d; /^triton==/d' > /tmp/requirements-ci.txt
-          pip install -r /tmp/requirements-ci.txt
-          pip install --no-deps -e .
-          pytest -q
+          uv sync --locked --extra dev
+          uv run --no-sync pytest -q
         shell: bash
         working-directory: backend
         env:
@@ -146,9 +143,25 @@ jobs:
           retention-days: 7
   ios:
     runs-on: macos-26
-    timeout-minutes: 45
+    timeout-minutes: 90
     steps:
       - uses: actions/checkout@v4
+        with:
+          # On pull requests the checked-out merge has the reviewed head as
+          # its second parent. Keep that commit available for the opt-in check.
+          fetch-depth: 2
+      - name: Check for requested iPhone validation
+        id: screens
+        env:
+          SOURCE_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          if git log -1 --format=%B "$SOURCE_SHA" | grep -F '[ios-screens]' >/dev/null; then
+            echo 'requested=true' >> "$GITHUB_OUTPUT"
+          fi
+          if git log -1 --format=%B "$SOURCE_SHA" | grep -F '[ios-device]' >/dev/null; then
+            echo 'device=true' >> "$GITHUB_OUTPUT"
+            echo 'MIRRA_IOS_BUNDLE_IDENTIFIER=org.example.mirra.validation' >> "$GITHUB_ENV"
+          fi
       - uses: actions/setup-node@v4
         with:
           node-version: 22
@@ -158,27 +171,31 @@ jobs:
         working-directory: app
       - run: xcodebuild -workspace Mirra.xcworkspace -scheme Mirra -configuration Release -sdk iphonesimulator -destination 'generic/platform=iOS Simulator' -derivedDataPath build CODE_SIGNING_ALLOWED=NO build > build.log 2>&1 || { tail -100 build.log; exit 1; }
         working-directory: app/ios
-        env:
+        env: &ios_test_endpoints
           EXPO_PUBLIC_SUPABASE_URL: https://example.supabase.co
-          EXPO_PUBLIC_SUPABASE_ANON_KEY: sb_publishable_build_placeholder
+          EXPO_PUBLIC_SUPABASE_ANON_KEY: sb_publishable_XXXXXXXXXXXXXXXXXXXXXXXXXXXXXXX
           EXPO_PUBLIC_MIRRA_BACKEND_URL: https://api.mirra.app
           EXPO_PUBLIC_WEBSITE_URL: https://mirra.app
-      - name: Launch the app in iOS Simulator
-        timeout-minutes: 12
+      - name: Launch iOS and exercise requested screens on one disposable simulator
+        timeout-minutes: 19
         working-directory: app
-        run: |
-          device=$(xcrun simctl list devices available --json | python3 -c 'import json,sys; data=json.load(sys.stdin); print(next(d["udid"] for runtime, devices in sorted(data["devices"].items(), reverse=True) for d in devices if "iOS" in runtime and d["name"].startswith("iPhone")))')
-          xcrun simctl boot "$device" || true
-          xcrun simctl bootstatus "$device" -b
-          xcrun simctl install "$device" ios/build/Build/Products/Release-iphonesimulator/Mirra.app
-          xcrun simctl launch "$device" com.mirra.app
-          sleep 20
-          xcrun simctl io "$device" screenshot ios-launch.png
+        env:
+          MIRRA_SMOKE_ONLY: ${{ steps.screens.outputs.requested == 'true' && '0' || '1' }}
+        run: bash tests/iphone/capture.sh ios-screens
+      - name: Inspect packaged permissions, privacy and iOS platform
+        working-directory: app
+        run: python3 scripts/check_iphone.py --simulator ios/build/Build/Products/Release-iphonesimulator/Mirra.app
+      - name: Verify unsigned arm64 iPhone Release compilation
+        if: steps.screens.outputs.device == 'true'
+        timeout-minutes: 45
+        working-directory: app
+        env: *ios_test_endpoints
+        run: bash tests/iphone/device.sh
       - uses: actions/upload-artifact@v4
         if: always()
         with:
           name: ios-build-log
           path: |
             app/ios/build.log
-            app/ios-launch.png
+            app/ios-screens/**/*.png
           retention-days: 7

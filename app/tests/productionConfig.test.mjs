@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
 import { test } from 'node:test';
 
 const valid = {
@@ -8,7 +9,7 @@ const valid = {
   EXPO_PUBLIC_MIRRA_BACKEND_URL: 'https://mirra.onrender.com',
   EXPO_PUBLIC_SUPABASE_URL: 'https://project.supabase.co',
   EXPO_PUBLIC_WEBSITE_URL: 'https://mirra.app',
-  EXPO_PUBLIC_SUPABASE_ANON_KEY: 'sb_publishable_test',
+  EXPO_PUBLIC_SUPABASE_ANON_KEY: 'sb_publishable_' + 'x'.repeat(31),
 };
 const check = overrides => spawnSync(process.execPath, ['scripts/check-production-env.cjs'], {
   cwd: new URL('..', import.meta.url), env: { ...process.env, ...valid, ...overrides }, encoding: 'utf8',
@@ -34,6 +35,17 @@ test('production builds reject missing/local endpoints and privileged keys befor
   assert.equal(check({ EXPO_PUBLIC_SUPABASE_ANON_KEY: anon }).status, 0);
 });
 
+test('device archives must use the selected Apple ID even if the native project is stale', () => {
+  const archive = { PLATFORM_NAME: 'iphoneos', ACTION: 'install', MIRRA_IOS_BUNDLE_IDENTIFIER: 'org.fixture.mirra' };
+  assert.equal(check({ ...archive, PRODUCT_BUNDLE_IDENTIFIER: 'org.fixture.mirra' }).status, 0);
+  assert.match(check({ ...archive, PRODUCT_BUNDLE_IDENTIFIER: 'com.mirra.app' }).stderr, /different bundle identifier/);
+  assert.match(check({ ...archive, MIRRA_IOS_BUNDLE_IDENTIFIER: 'com.mirra.app', PRODUCT_BUNDLE_IDENTIFIER: 'com.mirra.app' }).stderr, /different app/);
+  for (const id of ['org.example.mirra.validation', 'org.example.mirra.captures']) {
+    assert.match(check({ ...archive, MIRRA_IOS_BUNDLE_IDENTIFIER: id, PRODUCT_BUNDLE_IDENTIFIER: id }).stderr, /test identifier/);
+  }
+  assert.equal(check({ ...archive, PLATFORM_NAME: 'iphonesimulator' }).status, 0);
+});
+
 test('Xcode release bundling rejects development endpoints even when skipping was requested', () => {
   const source = readFileSync(new URL('../plugins/withRecordingService.js', import.meta.url), 'utf8');
   const phase = { name: '"Bundle React Native code and images"', shellScript: JSON.stringify(
@@ -48,12 +60,13 @@ test('Xcode release bundling rejects development endpoints even when skipping wa
   module.exports({});
   assert.equal(JSON.parse(phase.shellScript), script, 'Prebuild plugin must be idempotent');
   for (const configuration of ['Release', 'Debug']) {
-    const result = spawnSync('/bin/bash', ['-c', script], {
+    const bash = process.platform === 'win32' ? (process.env.ProgramFiles || 'C:/Program Files') + '/Git/bin/bash.exe' : '/bin/bash';
+    const result = spawnSync(bash, ['-c', script], {
       cwd: new URL('..', import.meta.url), encoding: 'utf8',
       env: { ...process.env, ...valid,
         EXPO_PUBLIC_MIRRA_BACKEND_URL: 'http://localhost:8000',
-        CONFIGURATION: configuration, NODE_BINARY: process.execPath,
-        PROJECT_DIR: new URL('../scripts', import.meta.url).pathname,
+        CONFIGURATION: configuration, NODE_BINARY: process.execPath.replaceAll('\\', '/'),
+        PROJECT_DIR: fileURLToPath(new URL('../scripts', import.meta.url)).replaceAll('\\', '/'),
         PODS_ROOT: '/nonexistent', ENTRY_FILE: 'unused', CLI_PATH: 'unused',
         SKIP_BUNDLING: '1', NODE_ENV: 'development', PLATFORM_NAME: 'iphonesimulator',
       },

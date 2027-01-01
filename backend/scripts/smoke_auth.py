@@ -3,7 +3,6 @@ from __future__ import annotations
 import json
 import os
 import sys
-import time
 import urllib.error
 import urllib.request
 
@@ -51,24 +50,22 @@ def main() -> int:
         print("username smoke skipped: configure SUPABASE_SERVICE_ROLE_KEY")
         return 2
 
-    username = f"smoke_{int(time.time())}"
-    password = "smoketest123"
-    signup_code, signup = request(
-        "/auth/username/sign-up",
-        "POST",
-        {"username": username, "password": password},
-    )
-    print("username_sign_up", signup_code, {"has_access_token": bool(signup.get("access_token"))})
-    if signup_code != 200 or not signup.get("access_token"):
+    if not status.get("email_signup_ready"):
+        print("Verified email sign-up is unavailable")
         return 1
+    from scripts.temporary_account import temporary_account
+    with temporary_account() as (username, password, user_id):
+        return check_legacy_account(username, password, user_id, status)
 
+
+def check_legacy_account(username, password, user_id, status):
     signin_code, signin = request(
         "/auth/username/sign-in",
         "POST",
         {"username": username, "password": password},
     )
     print("username_sign_in", signin_code, {"has_access_token": bool(signin.get("access_token"))})
-    if signin_code != 200 or not signin.get("access_token"):
+    if signin_code != 200 or not signin.get("access_token") or signin.get("user", {}).get("id") != user_id:
         return 1
 
     auth_headers = {"Authorization": f"Bearer {signin['access_token']}"}
@@ -137,8 +134,9 @@ def main() -> int:
         return 1
 
     if not status.get("google_enabled"):
-        print("google smoke skipped: enable Google provider in Supabase")
-        return 2
+        print("Google provider unavailable. The iOS release uses email and legacy username sign-in.")
+        if os.environ.get("MIRRA_REQUIRE_GOOGLE", "").lower() in {"1", "true", "yes"}:
+            return 2
 
     print("auth smoke passed")
     return 0

@@ -9,6 +9,7 @@ from openai import OpenAI
 import soundfile as sf
 
 from app.config import settings
+from app.pipeline.cancellation import request_options
 
 TRANSCRIPTION_MODEL = "gpt-4o-transcribe-diarize"
 MAX_TRANSCRIPTION_BYTES = 25_000_000
@@ -63,6 +64,7 @@ def transcribe(
     source_audio: bytes | None = None,
     content_type: str | None = None,
     known_speakers: dict[str, str] | None = None,
+    cancelled=None,
 ) -> list[TranscribedTurn]:
     if not len(audio):
         return []
@@ -82,7 +84,7 @@ def transcribe(
             else:
                 raise TranscriptionInputTooLarge("Recording exceeds the transcription upload limit")
         buf.seek(0)
-        with OpenAI(api_key=settings.openai_api_key, timeout=180.0, max_retries=1) as client:
+        with OpenAI(api_key=settings.openai_api_key, timeout=180.0, max_retries=1, **request_options(cancelled)) as client:
             response = client.audio.transcriptions.create(
                 model=TRANSCRIPTION_MODEL, file=buf, response_format="diarized_json",
                 chunking_strategy="auto",

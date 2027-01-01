@@ -8,9 +8,11 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useLocalSearchParams, useRouter } from 'expo-router';
 import Svg, { Circle, Path } from 'react-native-svg';
 import { Body, Serif, SerifItalic, Eyebrow } from '@/components/Typography';
+import { RecordingBar } from '@/components/RecordingBar';
 import { Icon } from '@/components/Icon';
 import { colors, fonts } from '@/theme/tokens';
-import { SEED_MESSAGES, STARTER_PROMPTS, ChatMessage } from '@/data/reflect';
+import { confirmAction } from '@/utils/confirm';
+import { SEED_MESSAGES, STARTER_PROMPTS, WEEK_PROMPTS, ChatMessage } from '@/data/reflect';
 import { friendlyErrorMessage } from '@/api/http';
 import { requestAIConsent } from '@/privacy/aiConsent';
 import { fetchDebrief, sendReflection } from '@/api/client';
@@ -49,7 +51,6 @@ function ContextPill({ subject }: { subject: string }) {
         <Body style={styles.contextLabel}>Reflecting on</Body>
         <Serif style={styles.contextSubject}>{subject}</Serif>
       </View>
-      <Icon.chevron color={colors.muted} />
     </View>
   );
 }
@@ -57,29 +58,38 @@ function ContextPill({ subject }: { subject: string }) {
 export function ReflectScreen() {
   const insets = useSafeAreaInsets();
   const router = useRouter();
-  const { id } = useLocalSearchParams<{ id?: string }>();
+  const { id, week } = useLocalSearchParams<{ id?: string; week?: string }>();
+  const weekKey = !id ? week : undefined;
+  const active = useRef(true);
+  useEffect(() => {
+    active.current = true;
+    return () => { active.current = false; };
+  }, []);
   const { accessToken, user } = useAuth();
   const sending = useRef(false);
   const [error, setError] = useState<string | null>(null);
   const [failedMessage, setFailedMessage] = useState<string | null>(null);
   const [messages, setMessages] = useState<ChatMessage[]>(SEED_MESSAGES);
   const [input, setInput] = useState('');
+  const token = useRef(accessToken);
+  token.current = accessToken;
+  const signedIn = !!accessToken;
   const [subject, setSubject] = useState('recent conversation');
   const [thinking, setThinking] = useState(false);
   const scrollerRef = useRef<ScrollView>(null);
 
   useEffect(() => {
-    scrollerRef.current?.scrollToEnd({ animated: true });
+    if (messages.length > SEED_MESSAGES.length || thinking) scrollerRef.current?.scrollToEnd({ animated: true });
   }, [messages, thinking]);
 
   useEffect(() => {
     let mounted = true;
-    if (!id || !accessToken) {
+    if (!id || !token.current) {
       setSubject('recent conversation');
       return;
     }
 
-    fetchDebrief(accessToken, id)
+    fetchDebrief(token.current, id, false)
       .then((debrief) => {
         if (mounted) setSubject(titleForDebrief(debrief));
       })
@@ -90,7 +100,7 @@ export function ReflectScreen() {
     return () => {
       mounted = false;
     };
-  }, [accessToken, id]);
+  }, [signedIn, user?.id, id]);
 
   const send = async (text?: string) => {
     const msg = (text ?? input).trim();
@@ -98,7 +108,7 @@ export function ReflectScreen() {
     sending.current = true;
     setError(null);
     try {
-      if (!await requestAIConsent(user?.id)) {
+      if (!await requestAIConsent(user?.id) || !active.current) {
         sending.current = false;
         return;
       }
@@ -114,9 +124,9 @@ export function ReflectScreen() {
     try {
       if (!accessToken) throw new Error('Missing access token');
       const reply = await sendReflection(accessToken, {
-        conversationId: id,
+        conversationId: id, weekKey,
         prompt: msg,
-        messages: messages.slice(-30).map((message) => ({
+        messages: messages.slice(SEED_MESSAGES.length).slice(-12).map((message) => ({
           role: message.from === 'ai' ? 'assistant' : 'user',
           content: message.text,
         })),
@@ -132,6 +142,15 @@ export function ReflectScreen() {
       sending.current = false;
     }
   };
+
+  async function clearChat() {
+    if (sending.current || !await confirmAction(
+      'Clear this chat?', 'Remove these messages from this session? Your saved conversations and unsent draft will stay.', 'Clear', true
+    ) || sending.current || !active.current) return;
+    setMessages(SEED_MESSAGES);
+    setFailedMessage(null);
+    setError(null);
+  }
 
   const goBack = () => {
     if (router.canGoBack()) {
@@ -156,15 +175,26 @@ export function ReflectScreen() {
           <Eyebrow>Reflect with</Eyebrow>
           <SerifItalic style={styles.headerName}>Mirra</SerifItalic>
         </View>
-        <Icon.dots color={colors.muted} />
+        {messages.length > SEED_MESSAGES.length || failedMessage ? (
+          <Pressable accessibilityRole="button" accessibilityLabel="Clear chat" onPress={clearChat} disabled={thinking}
+            style={{ minWidth: 44, minHeight: 44, alignItems: 'center', justifyContent: 'center' }}>
+            <Body style={{ color: thinking ? colors.muted : colors.terracotta }}>Clear</Body>
+          </Pressable>
+        ) : <View style={{ width: 44 }} />}
       </View>
 
+      <RecordingBar />
+
       {/* Messages */}
-      <ScrollView ref={scrollerRef} style={{ flex: 1 }} contentContainerStyle={styles.messages} showsVerticalScrollIndicator={false}>
-        <ContextPill subject={subject} />
+      <ScrollView keyboardShouldPersistTaps="handled" ref={scrollerRef} style={{ flex: 1 }} contentContainerStyle={styles.messages} showsVerticalScrollIndicator={false}>
+        <ContextPill subject={weekKey ? 'Week of ' + weekKey : subject} />
+        {weekKey ? <Body style={{ fontSize: 13, color: colors.ink2 }}>
+          Weekly coaching uses the selected week’s totals and averages, without individual transcripts.
+        </Body> : null}
         <Body style={{ color: colors.muted, fontSize: 12, marginVertical: 12 }}>AI coaching can be wrong. It is not medical or mental-health advice. Chats stay in this session.</Body>
         {error ? <Body accessibilityRole="alert" style={{ color: colors.coral, marginBottom: 12 }}>{error}</Body> : null}
-        {messages.map((m, i) => <ChatBubble key={i} from={m.from} text={m.text} />)}
+        {messages.map((m, i) => <ChatBubble key={i} from={m.from} text={weekKey && i === 0 && m === SEED_MESSAGES[0]
+          ? 'Pick one habit to explore this week. We can look at speaking time, questions or how often you took a turn.' : m.text} />)}
         {failedMessage && !thinking ? (
           <View>
             <ChatBubble from="you" text={failedMessage} />
@@ -180,18 +210,18 @@ export function ReflectScreen() {
           </View>
         ) : null}
         {thinking && <TypingIndicator />}
+        {!thinking && !failedMessage && messages.length === SEED_MESSAGES.length && !input && (
+          <View style={styles.startersWrap}>
+            <Eyebrow style={{ width: '100%' }}>Start a reflection</Eyebrow>
+            {(weekKey ? WEEK_PROMPTS : STARTER_PROMPTS).map(prompt => (
+              <Pressable accessibilityRole="button" key={prompt} onPress={() => send(prompt)}
+                style={({ pressed }) => [styles.starter, pressed && { opacity: 0.7 }]}>
+                <Body style={styles.starterText}>{prompt}</Body>
+              </Pressable>
+            ))}
+          </View>
+        )}
       </ScrollView>
-
-      {/* Starter prompts */}
-      {messages.length <= 3 && !thinking && !failedMessage && (
-        <ScrollView horizontal showsHorizontalScrollIndicator={false} style={styles.startersWrap} contentContainerStyle={{ gap: 8, paddingHorizontal: 14 }}>
-          {STARTER_PROMPTS.map((p, i) => (
-            <Pressable accessibilityRole="button" key={i} onPress={() => send(p)} style={styles.starter}>
-              <Body style={styles.starterText}>{p}</Body>
-            </Pressable>
-          ))}
-        </ScrollView>
-      )}
 
       {/* Input bar */}
       <View style={[styles.inputBar, { paddingBottom: bottomPad }]}>
@@ -202,7 +232,7 @@ export function ReflectScreen() {
             value={input}
             onChangeText={setInput}
             onSubmitEditing={() => send()}
-            placeholder="Ask anything…"
+            placeholder={weekKey ? 'Ask about this week…' : 'Ask about this conversation…'}
             placeholderTextColor={colors.muted}
             style={styles.input}
             returnKeyType="send"
@@ -233,11 +263,11 @@ const styles = StyleSheet.create({
   contextPill: { flexDirection: 'row', alignItems: 'center', gap: 10, paddingVertical: 10, paddingHorizontal: 14, backgroundColor: 'rgba(208,136,102,0.10)', borderRadius: 14, marginBottom: 14 },
   contextLabel: { fontSize: 10, color: colors.muted, letterSpacing: 1, textTransform: 'uppercase' },
   contextSubject: { fontSize: 15, color: colors.ink, marginTop: 2, lineHeight: 17 },
-  startersWrap: { flexGrow: 0, paddingBottom: 8 },
-  starter: { borderWidth: 1, borderColor: colors.hairline, backgroundColor: colors.card, paddingVertical: 8, paddingHorizontal: 12, borderRadius: 999 },
-  starterText: { fontSize: 12, color: colors.ink2 },
+  startersWrap: { flexDirection: 'row', flexWrap: 'wrap', gap: 8, paddingVertical: 16 },
+  starter: { minHeight: 44, maxWidth: '100%', justifyContent: 'center', borderWidth: 1, borderColor: colors.hairline, backgroundColor: colors.card, paddingVertical: 8, paddingHorizontal: 14, borderRadius: 24 },
+  starterText: { fontSize: 13, lineHeight: 20, color: colors.ink2 },
   inputBar: { paddingHorizontal: 14, paddingTop: 10 },
   inputWrap: { flexDirection: 'row', alignItems: 'center', backgroundColor: colors.card, borderRadius: 22, paddingLeft: 16, paddingRight: 6, ...{ shadowColor: '#2A2520', shadowOffset: { width: 0, height: 1 }, shadowOpacity: 0.04, shadowRadius: 2, elevation: 1 } },
-  input: { flex: 1, fontFamily: fonts.body, fontSize: 14, paddingVertical: 12, color: colors.ink },
-  sendBtn: { width: 34, height: 34, borderRadius: 17, alignItems: 'center', justifyContent: 'center' },
+  input: { flex: 1, minWidth: 0, fontFamily: fonts.body, fontSize: 16, paddingVertical: 16, color: colors.ink },
+  sendBtn: { width: 44, height: 44, borderRadius: 22, alignItems: 'center', justifyContent: 'center' },
 });

@@ -113,7 +113,7 @@ def main():
     from app.pipeline.vad import Segment
 
     report("imports", packages={name: importlib.metadata.version(name) for name in
-           ("torch", "torchaudio", "silero-vad", "librosa", "numpy", "openai")})
+           ("torch", "silero-vad", "librosa", "numpy", "openai")})
     if args.mode == "upload":
         from fastapi import HTTPException
         from app.recording_jobs import RecordingJobs, RecordingUpload, MAX_AUDIO_BYTES, UPLOAD_CHUNK_BYTES

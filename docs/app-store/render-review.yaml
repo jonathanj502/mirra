@@ -1,0 +1,36 @@
+# Mirra deployment review. Applying this file would provision paid resources.
+# Hold deployment until snapshot exclusion, operator approval, live database,
+# approved costs, release commit and private runtime credentials are confirmed.
+# The Blueprint selects the reviewed source repository and branch. Disable
+# auto-sync when connecting the plan. The service also disables auto-deploy.
+services:
+  - type: web
+    name: mirra-conversations-api
+    rootDir: backend
+    runtime: docker
+    dockerfilePath: ./Dockerfile
+    dockerContext: .
+    autoDeployTrigger: 'off'
+    region: virginia
+    plan: 2c-4g
+    numInstances: 1
+    healthCheckPath: /health
+    disk:
+      name: mirra-private-recordings
+      mountPath: /srv/mirra/.recordings
+      sizeGB: 32
+    envVars:
+      - key: ENVIRONMENT
+        value: production
+      - key: RECORDING_STORAGE_DIR
+        value: /srv/mirra/.recordings
+      - key: CORS_ORIGINS
+        value: https://sheanrahman192.github.io
+      - key: FREE_TIER_CAP
+        value: '5'
+      - key: SUPABASE_URL
+        sync: false
+      - key: SUPABASE_SERVICE_ROLE_KEY
+        sync: false
+      - key: OPENAI_API_KEY
+        sync: false

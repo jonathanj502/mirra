@@ -6,6 +6,14 @@ Verify implementation details against the code before relying on descriptions of
 
 Never use em dashes in new or revised copy, generated coaching, or user-facing responses. Coaching examples must be supported by relevant research and conversation context; do not present speaking ratios, question counts, pauses, or confidence phrases as universal rules. See `docs/WEBSITE-CONTENT-REVIEW.md` for sources and limits.
 
+## iPhone store checks
+
+Use Node 22.13 or later and `npm ci` in `app`. Expo SDK 57 relies on scoped versions in `app/package.json`. The install script verifies the exact query-string 7.1.3 source before adapting its import of the ESM decoder. Revisit `app/scripts/query-parser.cjs`, the overrides and `app/tests/dependencyContracts.test.mjs` together when upgrading Expo. Run `node scripts/generate-notices.mjs` after changing the lockfile.
+
+On macOS, the app's npm postinstall applies a source-verified iOS compatibility patch to Expo Audio 57.0.5. Use `app/scripts/ios-audio.cjs` and `app/tests/iosAudio.test.mjs` when reviewing SDK upgrades. Real iPhone captures write directly to an account-specific private file. The setup record `capture.json` alone does not authorize upload. After an interrupted save, the owner can recover a playable file or discard it offline. An ordinary lock keeps the native session going, while a real audio interruption ends it without automatic restart.
+
+Run `npm run check:store` in `app` with the registered `MIRRA_IOS_BUNDLE_IDENTIFIER` and production public configuration. The iOS override leaves Android unchanged. A public App Store lookup cannot establish ownership. Use the same ID during prebuild and archive. The check verifies both Supabase's public signup policy and the API status. The website defaults to prelaunch until store listings are confirmed.
+
 ## Current release checkpoint (2026-09-18)
 
 The user has set TestFlight aside for now. Defer Apple enrollment, TestFlight
@@ -62,7 +70,7 @@ npx expo run:android       # run on Android emulator
 ### Backend (`backend/`)
 ```bash
 cd backend
-uv sync --locked --extra dev # install the tested dependencies, including pytest
+uv sync --locked --extra dev # install the tested dependencies, including pytest and CPU-only torch on Linux and Windows
 uvicorn app.main:app --reload
 pytest                     # all tests
 pytest tests/test_pipeline.py  # pipeline tests only
@@ -75,7 +83,7 @@ pytest tests/test_usage_gate.py
 
 Audio capture uses `expo-audio` (`useRecordAudio.ts`), with mono 24 kHz, 64 kbps M4A on mobile and WebM on web. Stopped recordings and imports enter the durable account queue. Current clients use resumable `/recordings` uploads in at most 4 MiB pieces, supporting up to 24 hours and 2 GiB. Native file handles read only the requested range. The legacy `/sessions` multipart endpoint remains capped at 25 MiB.
 
-1. `recording_jobs.py` stores authenticated upload offsets and a background queue on `RECORDING_STORAGE_DIR`. Use one process/worker/instance and a persistent private volume of at least 32 GB, excluded from backups. The queue permits four pending jobs per account, 1,024 pending jobs globally, and 16 GiB of received audio. Empty uploads expire after 15 minutes; incomplete/failed uploads with audio expire after 24 hours without progress. Cleanup runs on upload creation and between worker jobs. Completed audio is removed.
+1. `recording_jobs.py` stores authenticated upload offsets and a background queue on `RECORDING_STORAGE_DIR`. Use one process/worker/instance and a persistent private volume of at least 32 GB, excluded from backups. The queue permits four active jobs per account, six retained jobs per account including failures, 1,024 pending jobs globally, and 16 GiB of received audio. Empty uploads expire after 15 minutes; incomplete/failed uploads with audio expire after 24 hours without progress. The worker sleeps without a timer when empty, wakes for retries, expiry or new jobs, and also checks cleanup on admission. A per-job owner tag lets deletion find damaged uploads. Both upload paths recheck the owner before analysis and stop new provider sends after cancellation. Completed audio is removed.
 2. `pipeline/coordinator.py` decodes allowlisted audio formats through FFmpeg into disk-backed mono 16 kHz float PCM. Network/playlist demuxers are disabled. Decoding times out after 900 seconds and rejects over 24 hours. A full day needs about 5.5 GB temporary PCM. Memory-mapped audio is analyzed in ten-minute chunks, preferably split at a detected pause.
 3. `pipeline/vad.py` detects speech per chunk. Silent chunks are skipped; speech-bearing chunks retain their pauses and full timeline. `transcription.py` sends bounded PCM16 WAV to `gpt-4o-transcribe-diarize`, with `diarized_json` and automatic provider chunking. Original timestamps are restored.
 4. Up to four clean voice reference excerpts help reconcile speakers across requests. Anonymous labels are prefixed per chunk and are never merged based only on matching letters. References are not saved as voice enrollment. Unlinked labels can represent the same person; matching is an estimate.
@@ -87,9 +95,11 @@ See `backend/app/pipeline/README.md` for request limits, timing caveats, and val
 
 ### Auth & JWT
 
-The backend verifies Supabase JWTs on every request (`app/auth.py`). Uses `python-jose` to verify ES256 signatures against the project's public JWKS (`{SUPABASE_URL}/auth/v1/.well-known/jwks.json`), cached for ten minutes and refreshed on an unknown signing-key ID (at most once per 30 seconds) — no per-request network call and no shared secret. The Supabase project uses asymmetric signing keys; there is no `SUPABASE_JWT_SECRET` setting. `user_id` comes from the token's `sub` claim and is threaded through all DB operations.
+Docker and CI use the same locked CPU dependency set as development. The Silero model uses Torch directly. Keep the PyTorch index scoped to torch in `backend/pyproject.toml`. The runtime user needs write access to the private recording volume, while code and installed packages stay root-owned. Check release dependencies with `uv audit --frozen --no-dev --python-version 3.11 --python-platform linux` in `backend` and `npm audit --omit=dev` in `app`.
 
-Username/password sign-in is a thin wrapper: the backend maps `<username>` to the fake email `<username>@users.mirra.local` and drives Supabase's REST auth API directly. Username sign-up and sign-in follow upstream’s username/password flow; Google OAuth is available when configured. `GET /auth/status` reports whether username sign-up and Google OAuth are currently available so the app can gate its UI.
+The backend verifies Supabase JWTs on authenticated requests in `app/auth.py`. PyJWT verifies ES256, issuer, audience, expiry and subject against the project's public JWKS. Keys are cached for ten minutes. Unknown signing IDs trigger a refresh at most every 30 seconds. The authenticated subject scopes database operations. The app has no shared signing secret. A local service-key format check in the status endpoint does not authorize requests.
+
+New registrations use Supabase email/password with mandatory email confirmation and PKCE. Google OAuth remains available when configured. Existing username sign-in maps the original handle to its internal Supabase identity and preserves the account ID. The old username creation endpoint returns 410. Only standalone operator smoke scripts provision disposable legacy identities. See docs/RELEASE.md for provider settings and link tests.
 
 ### Data Models
 
@@ -114,9 +124,11 @@ interface ConversationStats {
 
 Native projects are generated with Expo prebuild and excluded from git/EAS uploads. `app/app.json`, `app/app.config.ts`, and `app/plugins/withRecordingService.js` are canonical. Expo Audio supplies the Android foreground microphone service and notification Stop action. The local plugin disables Android backups and excludes iOS Documents (pending audio) from device backups. There are no implemented iOS AppIntent/widget/share-extension targets. Changes to native behavior belong in a config plugin, not generated directories.
 
+The application starts at `app/entry.js`, which clears consumed web callback parameters before loading `expo-router/entry`. The web sign-in redirect is the origin root. Keep private simulator fixtures under `app/tests/iphone` and out of the regular entry. Run `npm run check:browser` in `app` to exercise real browser history, delayed navigation during recording, offline storage and account deletion across tabs with fictional data.
+
 ### Offline recording queue
 
-`RecordingProvider` (`app/src/hooks/useRecordAudio.ts`) sits under AuthProvider and above the routes. Stopped recordings are saved before upload, using `src/storage/pendingRecordings.ts` (native documents directory) or `.web.ts` (IndexedDB blobs and metadata). `usePendingRecordings.ts` restores the per-account queue and uploads serially on launch, foreground/online events, and a 15-second foreground poll. Each upload refreshes auth and checks account identity. Only acknowledged uploads or explicit discards remove queued audio. Storage failures retain the original clip and block another capture until saving succeeds.
+`RecordingProvider` (`app/src/hooks/useRecordAudio.ts`) sits under AuthProvider and above the routes. Stopped recordings are saved before upload, using `src/storage/pendingRecordings.ts` (native documents directory) or `.web.ts` (IndexedDB blobs and metadata). `usePendingRecordings.ts` restores each account’s queue on launch. Uploads run serially in the foreground and wake on new work, connectivity changes, renewed access or a scheduled retry. An empty queue has no timers or network monitor. While locked, native recording continues without the display clock. Both native and web schedule authentication renewal near expiry while visible. The queue and any failed iOS renewal share one temporary route subscription in `src/utils/iphoneNetwork.ts`. Each upload refreshes auth and checks account identity. Only acknowledged uploads or explicit discards remove queued audio. Storage failures retain the original clip and block another capture until saving succeeds.
 
 The recording ID produces an account-scoped deterministic debrief key for both legacy sessions and background jobs. A resumed upload starts at the durable server byte offset. Each request refreshes auth and checks the same account and device consent. Only a saved debrief acknowledgement or acknowledged cancellation removes local audio. Cancelling active work creates a tombstone before deleting files, so a racing worker cannot restore it. Apply the September 14 tombstone and September 16 long-recording migrations.
 
@@ -130,7 +142,7 @@ The queue survives restarts after Stop/save completes. Uploads resume while fore
 
 - **Expo prebuild** — native files are disposable generated output. Preserve custom behavior through `app/plugins/`, including background recording and backup exclusions. There are no manual iOS extension targets to preserve.
 
-- **Background recording**: iOS requires `UIBackgroundModes: ["audio"]` and Expo Audio background recording mode. Android requires a foreground service with a notification. On Android 13+, the recording hook offers notification permission once per app launch; denial still permits the service, visible in OS Task Manager. Validate on real devices, not simulators, with screen locked for 5+ minutes.
+- **Background recording**: iOS requires `UIBackgroundModes: ["audio"]` and Expo Audio background recording mode. Android requires a foreground service with a notification. On Android 13+, Expo Audio 57 requires notification permission to prepare a background recording. Denial leaves the microphone off and the UI explains how to retry. Validate on real devices, not simulators, with screen locked for 5+ minutes.
 
 - **OpenAI structured output** — use `responses.parse` with the `CoachingOutput` Pydantic schema, never free-text JSON parsing. Keep two retries for invalid output in `coaching.py`; reject missing or incomplete output rather than saving an invalid debrief.
 
@@ -166,12 +178,20 @@ Mirra Free includes 5 debriefs per month, configured by `FREE_TIER_CAP`. Mirra P
 | `DELETE /debriefs/{id}` | permanently delete an owned debrief and its saved transcript; returns 204 even if already absent; does not refund usage |
 | `GET /usage` | `{ usedThisMonth, remaining, resetsAt }` |
 | `GET /auth/status` | which sign-in methods are currently available (username/password, Google, email) |
-| `POST /auth/username/sign-up`, `POST /auth/username/sign-in` | username+password auth, backed by Supabase email/password under the hood |
+| `POST /auth/username/sign-in` | rate-limited legacy username sign-in. The old sign-up endpoint returns 410. |
 | `GET /profile/summary` | profile stats for ProfileScreen |
 | `GET /account/export` | account data export |
 | `GET /settings`, `PATCH /settings` | notification/coaching-tone user settings |
+| `POST /debriefs/search` | authenticated literal search, bounded excerpts and a saved date plus ID cursor. Apply `20261227000100_conversation_memory.sql` first. Keep queries out of URLs and logs. |
 | `GET /analytics/progress` | weekly aggregated stats for ProgressScreen/InsightsIndexScreen |
-| `POST /reflect` | Reflect chat — calls OpenAI through `reflection.py` |
+| `POST /reflect` | conversation coaching using the selected debrief and the saved transcript preference |
+| `POST /reflect/week/{week_key}` | aggregate coaching for the UTC week starting on the supplied Monday, without transcript excerpts |
+
+## Conversation memory and mobile energy
+
+Search lives at `/search` on the signed-in stack. It covers the owner's saved history beyond the weekly dashboard and the first history page. Transcript links carry numeric code point positions and lengths. Preserve given offsets when working with UTF-16. The focus hook clears excerpts on exit and pauses on lock. A routine token rotation should not trigger another fetch. Coaching requests its display title with `include_transcript=false`.
+
+Keep the concentric recording rings static. Only show a timer on the focused screen in the foreground. The floating tabs reserve their own space without live blur. See `docs/RELEASE.md` for physical energy measurements still needed.
 
 ## Conversation goals
 
@@ -183,17 +203,18 @@ The frontend is fully wired to the backend — no more mock data. `src/data/rece
 
 **API boundary:** all fetch calls go through `app/src/api/client.ts`, which handles snake_case → camelCase conversion. New hooks should use this file.
 
-- Auth (username/password + Google, via Supabase) — `src/auth/AuthContext.tsx`, `src/api/auth.ts`, `backend/app/auth.py` / `main.py`'s `/auth/*` routes.
+- Auth (verified email, legacy usernames and Google) uses `src/auth/AuthContext.tsx`, `src/api/supabase.ts`, `src/api/auth.ts`, backend JWT verification and the legacy sign-in proxy.
 - User settings (notifications, coaching tone) — `useUserSettings`, `backend/app/user_settings.py`, `/settings` routes.
 - Dashboard/analytics — `useProgressSummary`, `backend/app/dashboard.py`, `/analytics/progress`.
-- Reflect chat — `useDebriefs` + `api/client.ts`'s reflect call, `backend/app/reflection.py`, `/reflect`. Uses the same OpenAI key as transcription and debriefs, with a local fallback when no model reply is available. `src/data/reflect.ts` contains only introductory and starter-prompt copy. Any backend general-guidance fallback is labeled as AI unavailable in the UI; failed network requests retain the user message.
+- Reflect uses `api/client.ts` and `backend/app/reflection.py`. Conversation coaching labels local fallback guidance when the model is unavailable. Weekly coaching uses only the selected week’s aggregate metrics, coaching preferences and current chat. A failed weekly request stays available to retry. It must never default to the latest conversation.
 
 **Data models are already aligned** — `backend/app/models/debrief.py` matches the TypeScript `DebriefCard`/`ConversationStats` interfaces in `app/src/models/`.
 
 ## Release privacy and operations
 
-- Apply the September 14 deletion-tombstone, September 15 coaching-goal and September 16 long-recording migrations before deploying the current backend. `/health` reports liveness; `/ready` requires the deletion-marker table, coaching-goal column, recording-completion RPC and AI credential.
-- AI consent uses upstream’s `app/src/privacy/aiConsent.ts`: approval is stored per account on each device, recording/import/Reflect request it, queued uploads recheck it, and Profile can withdraw it on that device. There is no additional release-branch consent screen, server-side consent field or consent migration. Transcript defaults and username/Google onboarding follow upstream.
+- Apply the September 14 deletion-tombstone, September 15 coaching-goal, September 16 long-recording and December 27 conversation-memory migrations before deploying the current backend. `/health` reports liveness; `/ready` requires the deletion-marker table, coaching-goal column, recording-completion RPC and AI credential.
+- Consent lives in `app/src/privacy/aiConsent.ts`. The versioned recording acknowledgement covers local responsibility and all participants on native and web. Old values still cover AI use for existing uploads. The first authenticated launch per account on a device shows `RecordingSetup` before the app opens. Store approval or refusal, and never open terms from Record. Profile withdrawal pauses recording and AI without repeating setup. Account deletion forgets the choice. Discard intent is persisted independently of the audio until server acknowledgement.
 - `DELETE /account` removes the authenticated Supabase user with cascading data deletion. `DELETE /debriefs/{id}` uses an account-scoped SQL RPC and a content-free tombstone. SQL advisory locks serialize deletion and replay; the insert trigger rejects resurrection. Tombstones disappear on account deletion and are included in account exports.
+- Account exports distinguish unfinished and failed recordings from completed upload receipts. Reflect checks the account before coaching. The cancellation tracker registers each request before context reads, then limits deletion handling to the selected conversations. This assumes the documented single process.
 - One pipeline/worker protects the stateful VAD model and memory budget. Reflect has a per-account 60-message/hour process-local limit. Move budgets to shared storage before scaling workers/instances.
 - Product/release evidence and external blockers are tracked in `docs/RELEASE.md`. The website and policy pages remain a clearly labeled prelaunch preview until the operator, private support contact and deployment are finalized.

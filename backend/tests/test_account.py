@@ -101,15 +101,33 @@ def teardown_function():
 
 
 def test_account_export_returns_user_data_bundle():
-    r = _client().get("/account/export")
+    r = _client().get("/account/export", headers={"Authorization": "Bearer fixture"})
 
     assert r.status_code == 200
+    assert r.headers["cache-control"] == "private, no-store"
     body = r.json()
     assert body["user_id"] == "user-1"
     assert body["profile"]["total_conversations"] == 1
     assert body["settings"]["coaching_tone"] == "curious_gentle"
     assert body["settings"]["coaching_goal"] == "listening"
-    assert set(body) == {"exported_at", "user_id", "profile", "settings", "debriefs", "deleted_conversation_ids", "pending_recordings"}
+    assert set(body) == {"exported_at", "user_id", "profile", "settings", "debriefs",
+                         "deleted_conversation_ids", "pending_recordings", "completed_upload_receipts"}
     assert body['deleted_conversation_ids'] == ['deleted-conversation']
     assert body["debriefs"][0]["id"] == ROW["id"]
     assert body["debriefs"][0]["transcript"] == ROW["transcript"]
+
+
+def test_export_separates_completed_receipts_but_keeps_failed_recordings_pending(monkeypatch):
+    jobs = [{"id": str(i), "status": state} for i, state in
+            enumerate(["uploading", "queued", "processing", "failed", "completed"])]
+    owners = []
+
+    def export(owner):
+        owners.append(owner)
+        return jobs
+
+    monkeypatch.setattr("app.main.recording_jobs.export", export)
+    body = _client().get("/account/export").json()
+    assert owners == ["user-1"]
+    assert body["pending_recordings"] == jobs[:-1]
+    assert body["completed_upload_receipts"] == jobs[-1:]
