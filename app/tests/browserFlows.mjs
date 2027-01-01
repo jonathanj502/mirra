@@ -144,7 +144,8 @@ try {
       });
       if (pathname === '/settings') return json({ coaching_goal: 'general', save_transcripts: true });
       if (pathname === '/analytics/progress') return json({
-        weeks: bytes ? [week, { ...week, week_key: '2026-06-29', label: 'Jun 29 - Jul 5' }] : [],
+        weeks: bytes ? [week, { ...week, week_key: '2026-06-29', label: 'Jun 29 - Jul 5' },
+          { ...week, week_key: '2026-06-22', label: 'Jun 22 - Jun 28' }] : [],
         current_week_index: 0,
       });
       if (pathname === '/reflect/week/2026-06-29') {
@@ -390,8 +391,23 @@ try {
   await waitText(/Talk through the week of Jun 29/);
   await click('Next week');
   await waitText(/Talk through this week/);
+  await page.setViewportSize({ width: 390, height: 844 });
   await click('Previous week');
   await waitText(/Talk through the week of Jun 29/);
+  for (const width of [390, 320, 430, 360]) {
+    await page.setViewportSize({ width, height: 730 });
+    await page.waitForFunction(() => {
+      const rect = document.querySelector('[aria-selected="true"][aria-label="Jun 29 - Jul 5"]')?.getBoundingClientRect();
+      return rect && rect.left >= 44 && rect.right <= innerWidth - 44;
+    });
+  }
+  await page.setViewportSize({ width: 320, height: 730 });
+  await previousWeeks.first().hover();
+  await page.mouse.wheel(-240, 0);
+  await waitText(/Talk through the week of Jun 22/);
+  await click('Next week');
+  await waitText(/Talk through the week of Jun 29/);
+  await page.setViewportSize({ width: 360, height: 730 });
   await page.getByText('Reflect with Mirra').click();
   await waitText('Week of 2026-06-29');
   await click('What stands out this week?');

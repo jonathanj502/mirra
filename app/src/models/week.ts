@@ -75,6 +75,24 @@ export function consecutiveWeeks(previous?: string, current?: string) {
   return !!previous && !!current && Date.parse(current) - Date.parse(previous) === 7 * 86_400_000;
 }
 
+// A selected week expands to its full date range. When that changes the
+// strip from centered to scrollable, previously measured x positions refer
+// to the old padding. Derive the current scroll targets from widths alone.
+export const WEEK_GAP = 10;
+export function weekPositions(widths: number[], count: number, viewport: number) {
+  const padding = viewport > 0 ? Math.max(0, viewport / 2 - 8) : 50;
+  const offsets: number[] = [];
+  let left = padding;
+  for (let i = 0; i < count; i++) {
+    const width = widths[i];
+    if (!viewport || !width) return { padding, fits: false, offsets: [] };
+    offsets.push(Math.max(0, left + width / 2 - viewport / 2));
+    left += width + WEEK_GAP;
+  }
+  // Leave 44 points for each arrow and 16 for each fade.
+  return { padding, fits: left - padding - WEEK_GAP <= viewport - 120, offsets };
+}
+
 export const DAY_LABELS = ['M', 'T', 'W', 'T', 'F', 'S', 'S'];
 
 // Never parse display text. Localized weekdays and date formats vary by device.

@@ -1,13 +1,14 @@
 // Swipeable week paginator — horizontally scrollable pills that snap to center,
 // with prev/next chevrons and edge fades. Ported from screen-progress.jsx.
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useCallback, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import {
-  View, ScrollView, Pressable, StyleSheet,
+  Platform, View, ScrollView, Pressable, StyleSheet,
   NativeSyntheticEvent, NativeScrollEvent, LayoutChangeEvent,
 } from 'react-native';
 import Svg, { Path } from 'react-native-svg';
 import { LinearGradient } from 'expo-linear-gradient';
 import { Body } from './Typography';
+import { WEEK_GAP, weekPositions } from '@/models/week';
 import { colors, fonts, cardShadow } from '@/theme/tokens';
 
 function Chevron({ dir, disabled }: { dir: 'left' | 'right'; disabled: boolean }) {
@@ -24,37 +25,36 @@ export function WeekPaginator({ weeks, idx, onChange }: { weeks: { label: string
   const [expanded, setExpanded] = useState(false);
   const choose = (index: number) => { setExpanded(false); onChange(index); };
   const scrollRef = useRef<ScrollView>(null);
-  const layouts = useRef<{ x: number; w: number }[]>([]);
+  const [widths, setWidths] = useState<number[]>([]);
   const [containerW, setContainerW] = useState(0);
+  const { fits, offsets, padding } = useMemo(
+    () => weekPositions(widths, count, containerW), [widths, count, containerW],
+  );
+  const recenter = useCallback(() => {
+    if (offsets[idx] === undefined) return;
+    scrollRef.current?.scrollTo({ x: fits ? 0 : offsets[idx], animated: false });
+  }, [fits, idx, offsets]);
+  const webEnd = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  useLayoutEffect(() => {
+    recenter();
+    return () => clearTimeout(webEnd.current);
+  }, [recenter]);
 
-  const [fits, setFits] = useState(false);
-  const measure = () => {
-    const widths = layouts.current.slice(0, count).filter(Boolean);
-    const span = widths.reduce((sum, item) => sum + item.w, 0) + 10 * Math.max(0, count - 1);
-    setFits(widths.length === count && span <= containerW - 120);
+  const settle = (x: number) => {
+    if (fits || !offsets.length || Math.abs(offsets[idx] - x) < 1) return;
+    const closest = offsets.reduce((best, value, index) =>
+      Math.abs(value - x) < Math.abs(offsets[best] - x) ? index : best, 0);
+    if (closest !== idx) choose(closest);
+    else recenter();
   };
-
-  const scrollToIdx = (i: number) => {
-    if (fits) return;
-    const l = layouts.current[i];
-    if (!l || !containerW) return;
-    const target = Math.max(0, l.x + l.w / 2 - containerW / 2);
-    scrollRef.current?.scrollTo({ x: target, animated: false });
-  };
-
-  useEffect(() => { measure(); scrollToIdx(idx); }, [idx, containerW, count, fits]);
-
-  const onMomentumEnd = (e: NativeSyntheticEvent<NativeScrollEvent>) => {
-    if (fits) return;
-    const center = e.nativeEvent.contentOffset.x + containerW / 2;
-    let best = idx, bestD = Infinity;
-    layouts.current.forEach((l, i) => {
-      if (!l || i >= count) return;
-      const c = l.x + l.w / 2;
-      const d = Math.abs(c - center);
-      if (d < bestD) { bestD = d; best = i; }
-    });
-    if (best !== idx) choose(best);
+  // React Native Web does not reliably send momentum-end events. Only
+  // schedule a one-shot settle while scrolling, never on an idle screen.
+  const webScroll = (e: NativeSyntheticEvent<NativeScrollEvent>) => {
+    const x = e.nativeEvent.contentOffset.x;
+    clearTimeout(webEnd.current);
+    if (!fits && offsets.length && Math.abs(offsets[idx] - x) >= 1) {
+      webEnd.current = setTimeout(() => settle(x), 160);
+    }
   };
 
   return (
@@ -64,11 +64,21 @@ export function WeekPaginator({ weeks, idx, onChange }: { weeks: { label: string
           ref={scrollRef}
           horizontal
           showsHorizontalScrollIndicator={false}
-          onMomentumScrollEnd={onMomentumEnd}
+          onContentSizeChange={recenter}
+          snapToOffsets={Platform.OS !== 'web' && !fits && offsets.length ? offsets : undefined}
+          decelerationRate="fast"
+          onMomentumScrollEnd={e => settle(e.nativeEvent.contentOffset.x)}
+          onScrollEndDrag={e => {
+            if (Platform.OS === 'ios' && !e.nativeEvent.velocity?.x) {
+              settle(e.nativeEvent.targetContentOffset?.x ?? e.nativeEvent.contentOffset.x);
+            }
+          }}
+          onScroll={Platform.OS === 'web' && !fits ? webScroll : undefined}
+          scrollEventThrottle={Platform.OS === 'web' ? 32 : undefined}
           scrollEnabled={!fits}
           contentContainerStyle={fits
-            ? { flexGrow: 1, justifyContent: 'center', alignItems: 'center', gap: 10 }
-            : { paddingHorizontal: containerW ? containerW / 2 - 8 : 50, alignItems: 'center', gap: 10 }}
+            ? { flexGrow: 1, justifyContent: 'center', alignItems: 'center', gap: WEEK_GAP }
+            : { paddingHorizontal: padding, alignItems: 'center', gap: WEEK_GAP }}
         >
           {weeks.map((w, i) => {
             const isActive = i === idx;
@@ -82,9 +92,13 @@ export function WeekPaginator({ weeks, idx, onChange }: { weeks: { label: string
                 accessibilityHint={isActive && count > 1 ? 'Show or hide saved weeks' : undefined}
                 onPress={() => isActive && count > 1 ? setExpanded(!expanded) : choose(i)}
                 onLayout={(e) => {
-                  layouts.current[i] = { x: e.nativeEvent.layout.x, w: e.nativeEvent.layout.width };
-                  measure();
-                  if (i === idx) scrollToIdx(i);
+                  const width = e.nativeEvent.layout.width;
+                  setWidths(previous => {
+                    if (previous[i] === width) return previous;
+                    const updated = previous.slice();
+                    updated[i] = width;
+                    return updated;
+                  });
                 }}
                 style={[styles.pill, containerW > 96 && { maxWidth: containerW - 96 }, isActive && styles.pillActive]}
               >

@@ -1653,6 +1653,14 @@ test('Insights keeps every conversation regardless of date formatting and shows 
   const items = ['2026-07-07T16:00:00', '2026-07-06T08:30:00', '2026-07-06T07:45:00'].map((createdAt, id) =>
     week.toConvListItem({ id, createdAt, durationMinutes: 0.1 }));
   items[1].when = 'lundi 6 juillet';
+  const short = week.weekPositions([58, 63, 129], 3, 390);
+  assert.equal(short.fits, true);
+  const expanded = week.weekPositions([60, 130, 82], 3, 390);
+  assert.equal(expanded.fits, false);
+  assert.equal(expanded.offsets[1], 127, 'Center the long middle date clear of both arrows');
+  const enlarged = week.weekPositions([78, 74, 168], 3, 390);
+  assert.equal(enlarged.offsets[2], 248, 'Recompute after text size increases');
+  assert.deepEqual(week.weekPositions([78, 74], 3, 390).offsets, [], 'Wait for all widths');
   assert.equal(week.consecutiveWeeks('2026-06-29', '2026-07-06'), true);
   assert.equal(week.consecutiveWeeks('2026-06-22', '2026-07-06'), false);
   assert.equal(week.consecutiveWeeks('2026-07-06', '2026-06-29'), false);
